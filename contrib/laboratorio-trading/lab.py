@@ -655,12 +655,20 @@ def direccion_github():
     return f"https://github.com/{m[1]}/{m[2]}" if m else None
 
 
-def rama():
-    return git("branch", "--show-current").stdout.strip()
-
-
 def es_trabajo(ruta):
     return ruta.split("/", 1)[0] in TRABAJO
+
+
+def rama():
+    """Dónde se guarda. La nube a veces arranca sin ninguna rama: entonces el trabajo va a main."""
+    actual = git("branch", "--show-current").stdout.strip()
+    if actual:
+        return actual
+    cambios = git("diff", "--name-only", "origin/main...HEAD")
+    if cambios.returncode == 0 and all(map(es_trabajo, cambios.stdout.splitlines())):
+        return "main"
+    # Los cambios de programa o de reglas no entran en main sin que la persona los apruebe.
+    return f"sin-rama-{git('rev-parse', '--short', 'HEAD').stdout.strip()}"
 
 
 def traer_de_github():

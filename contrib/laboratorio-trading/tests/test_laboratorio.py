@@ -575,6 +575,27 @@ class GitHub(Base):
         self.conversacion("c")
         self.assertTrue((self.dir / "ideas/S-001.md").exists() and (self.dir / "ideas/S-002.md").exists())
 
+    def test_sin_rama_el_trabajo_llega_a_main(self):
+        # La nube a veces arranca de una copia en caché que no está en ninguna rama.
+        self.conversacion("a")
+        self.git("checkout", "-q", "--detach", "origin/main")
+        self.escribir("ideas/S-001.md", "# Idea 1")
+        self.assertEqual(self.guardia_cruda("Stop"), "")
+        self.assertIn("ideas/S-001.md", self.git("ls-tree", "-r", "--name-only", "main", cwd=self.remoto))
+        self.escribir("ideas/S-002.md", "# Idea 2")
+        self.assertEqual(self.guardia_cruda("SubagentStop"), "")
+        self.assertIn("ideas/S-002.md", self.git("ls-tree", "-r", "--name-only", "main", cwd=self.remoto))
+
+    def test_sin_rama_un_cambio_de_programa_no_llega_a_main(self):
+        self.conversacion("a")
+        self.git("checkout", "-q", "--detach", "origin/main")
+        self.escribir("reglas.json", "{}")
+        self.git("commit", "-qam", "bajar los mínimos")
+        self.escribir("ideas/S-001.md", "# Idea 1")
+        self.assertEqual(self.guardia_cruda("Stop"), "")
+        self.assertNotEqual(self.git("show", "main:reglas.json", cwd=self.remoto).strip(), "{}")
+        self.assertIn("sin-rama-", self.git("for-each-ref", "--format=%(refname)", cwd=self.remoto))
+
     def test_en_un_repositorio_publico_no_sube_nada(self):
         for respuesta, motivo in (("false", "PÚBLICO"), ("", "comprobar")):
             (self.tmp / "privado").write_text(respuesta)
