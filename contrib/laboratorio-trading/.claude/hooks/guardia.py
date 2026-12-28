@@ -25,10 +25,13 @@ def agente(lee=(), escribe=None, ordenes=(), extra=()):
 
 
 AGENTES = {
-    "coordinador": agente(["ideas", "recetas", "informes"], ordenes=["estado"], extra=["Agent"]),
+    "coordinador": agente(
+        ["ideas", "recetas", "informes", ".claude/agents/coordinador.md"],
+        ordenes=["estado"], extra=["Agent", "AskUserQuestion", "WrapUp"],
+    ),
     "investigador": agente(["ideas"], rf"ideas/({SID})\.md"),
     "redactor-recetas": agente(extra=["WebSearch"]),
-    "custodio-datos": agente(["datos/visibles", "datos/fichas"], ordenes=["bloquear"]),
+    "custodio-datos": agente(["datos/visibles", "datos/fichas"], ordenes=["bloquear", "desechar"]),
     "analista-costes": agente(["costes", "plantillas"], r"costes/([\w.-]+)\.json", extra=["WebSearch"]),
     "autor-pruebas": agente(["recetas", "plantillas", "pruebas"], rf"pruebas/({SID})\.json"),
     "desarrollador": agente(["recetas", "plantillas", "estrategias"], rf"estrategias/({SID})\.py", ["validar"]),
@@ -148,7 +151,9 @@ def comprobar_encargo(entrada):
 
 
 def antes(d):
-    quien, herramienta, entrada = d.get("agent_type"), d.get("tool_name"), d.get("tool_input") or {}
+    # La conversación principal sin nombre tiene los permisos del coordinador, nunca más.
+    quien = d.get("agent_type") or (None if d.get("agent_id") else "coordinador")
+    herramienta, entrada = d.get("tool_name"), d.get("tool_input") or {}
     if quien not in AGENTES:
         raise No(f"«{quien}» no es un agente del laboratorio y aquí no puede hacer nada")
     if herramienta == "ToolSearch":  # solo carga definiciones; cada uso vuelve a pasar por aquí
@@ -238,11 +243,21 @@ def despues(d):
 
 def main():
     d = json.load(sys.stdin)
-    if d["hook_event_name"] == "SubagentStop":
+    evento = d["hook_event_name"]
+    if evento == "SessionStart":
+        avisos = lab.traer_de_github()
+        if avisos:
+            print("AVISO del laboratorio, díselo a la persona: " + "; ".join(avisos))
+        return
+    if evento in ("SubagentStop", "Stop"):
         try:
-            despues(d)
+            if evento == "SubagentStop":
+                despues(d)
         except No as e:
             print(json.dumps({"decision": "block", "reason": str(e)}))
+            return
+        if not lab.guardar_en_github():
+            print(json.dumps({"systemMessage": "El trabajo no se ha podido subir a GitHub. Se reintentará."}))
         return
     salida = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
     try:

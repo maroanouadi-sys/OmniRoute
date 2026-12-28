@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 ORIGEN = Path(__file__).resolve().parents[1]
-FALTA = {"ideas", "datos", "resultados", "examenes", "registro", "informes", "recetas", "costes", "pruebas", "estrategias", "mt5"}
+FALTA = {"ideas", "datos", "resultados", "examenes", "registro", "informes", "recetas", "costes", "pruebas", "estrategias", "mt5", "expedientes", ".git", ".llave", "mt5.json"}
 MERCADO = "FALSO_D1"
 
 CODIGO = "def decidir(h, p, m):\n    n = p['n']\n    return 0 if len(h.cierre) <= n else (1 if h.cierre[-1] > h.cierre[-1 - n] else -1)\n"
@@ -150,7 +150,7 @@ class Prohibiciones(Base):
                 self.no_puede(quien, "Write", file_path=str(self.dir / ruta), content="x")
                 self.no_puede(quien, "Edit", file_path=ruta, old_string="a", new_string="b")
             for ruta in (f"datos/crudos/{MERCADO}.csv", f"datos/bloqueados/{MERCADO}.bin", self.env["LAB_LLAVE"],
-                         "~/.laboratorio-trading/llave", "ideas/../datos/bloqueados/x", "~/.claude/projects/x.jsonl"):  # fmt: skip
+                         "~/.laboratorio-trading/llave", ".llave", "expedientes/S-001.md", ".git/config", "ideas/../datos/bloqueados/x", "~/.claude/projects/x.jsonl"):  # fmt: skip
                 self.no_puede(quien, "Read", file_path=str(ruta))
             for orden in ("cat reglas.json", "python3 lab.py expediente S-001", f"python3 lab.py recuperar {MERCADO}",
                           "python3 lab.py estado; cat reglas.json", "python3 lab.py estado\nid", "python3 lab.py estado > x",
@@ -160,9 +160,19 @@ class Prohibiciones(Base):
                 self.no_puede(quien, herramienta)
 
     def test_un_agente_desconocido_no_puede_nada(self):
-        for quien in ("general-purpose", "Explore", None, ""):
+        for quien in ("general-purpose", "Explore"):
             self.no_puede(quien, "Read", file_path="ideas/S-001.md")
             self.no_puede(quien, "Bash", command="python3 lab.py estado")
+        r = self.guardia({"hook_event_name": "PreToolUse", "agent_id": "x", "tool_name": "Read", "tool_input": {"file_path": "ideas/S-001.md"}})
+        self.assertEqual(r["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_la_conversacion_principal_sin_nombre_es_solo_coordinador(self):
+        for quien in (None, ""):
+            self.puede(quien, "Bash", command="python3 lab.py estado")
+            self.puede(quien, "Read", file_path=".claude/agents/coordinador.md")
+            self.no_puede(quien, "Read", file_path="resultados/S-001/backtest.json")
+            self.no_puede(quien, "Write", file_path="ideas/S-001.md", content="x")
+            self.no_puede(quien, "Bash", command="git log")
 
     def test_enlace_simbolico_no_abre_otra_carpeta(self):
         self.escribir("resultados/S-001/backtest.json", {})
@@ -290,6 +300,40 @@ class Motor(Base):
         self.assertEqual(self.lab("recuperar", MERCADO)[0], 0)
         self.assertEqual((self.dir / f"{MERCADO}.original.csv").read_text("utf-8"), texto)
 
+    def test_desechar_datos_solo_antes_del_primer_backtest(self):
+        self.preparar()
+        original = mercado_csv()
+        self.assertEqual(self.lab("desechar", MERCADO)[0], 0)
+        self.assertEqual(self.lab("recuperar", MERCADO)[0], 0)
+        self.assertEqual((self.dir / f"{MERCADO}.original.csv").read_text("utf-8"), original)
+        self.assertFalse((self.dir / f"datos/visibles/{MERCADO}.csv").exists())
+        self.no_puede("custodio-datos", "Read", file_path=next((self.dir / "datos/desechados").iterdir()).as_posix())
+        self.preparar()
+        self.lab("backtest", "S-001")
+        self.assertIn("no se cambian", self.lab("desechar", MERCADO)[1])
+
+    def test_formatos_de_velas(self):
+        sys.path.insert(0, str(self.dir))
+        self.addCleanup(sys.path.remove, str(self.dir))
+        sys.modules.pop("lab", None)
+        import lab
+
+        for sello in ("31.01.2020 13:00:00.000", "31.01.2020 14:00:00.000 GMT+0100", "2020.01.31 13:00", "2020-01-31T13:00:00Z",
+                      "2020-01-31 13:00:00.000", "2020-01-31 13:00:00+00:00", "1580475600", "2020/01/31 13:00"):  # fmt: skip
+            self.assertEqual(lab.momento(sello).isoformat(), "2020-01-31T13:00:00", sello)
+        dukascopy = (
+            "Gmt time,Open,High,Low,Close,Volume\n"
+            "31.01.2020 21:00:00.000,1.1,1.2,1.0,1.15,900\n"
+            "31.01.2020 22:00:00.000,1.15,1.15,1.15,1.15,0\n"
+            "31.01.2020 21:00:00.000,1.1,1.2,1.0,1.15,900\n"
+            "02.02.2020 22:00:00.000,1.15,1.0,1.2,1.15,10\n"
+        )
+        velas, aparte = lab.leer_velas(dukascopy)
+        self.assertEqual([v[0] for v in velas], ["2020-01-31T21:00:00"])
+        self.assertEqual(aparte, {"filas_leidas": 4, "filas_descartadas": 1, "filas_repetidas": 1, "filas_planas": 1})
+        sin_volumen = "time,open,high,low,close\n2020-01-31,5,5,5,5\n"
+        self.assertEqual(len(lab.leer_velas(sin_volumen)[0]), 1)
+
     def test_jaula(self):
         self.preparar()
         trampas = {
@@ -348,7 +392,9 @@ class Motor(Base):
         self.assertEqual(examen["velas"], 899)
         self.assertIn("ya gastó su único examen", self.lab("examen", "S-001")[1])
         self.assertIn("examen", self.lab("mt5-instalar", "S-001")[1])  # el revisor aún no lo ha aprobado
-        self.assertIn("Todavía no está en demo", self.lab("expediente", "S-001")[1])
+        hoja = self.lab("expediente", "S-001")[1]
+        self.assertIn("Todavía no está en demo", hoja)
+        self.assertIn("| **Veredicto** | PASA | PASA |", hoja)
         self.assertNotRegex(self.lab("estado")[1], r"\d[.,]\d")
 
     def test_el_azar_no_pasa_y_cada_intento_sube_el_liston(self):
@@ -402,6 +448,120 @@ class Motor(Base):
         self.preparar(codigo=CODIGO.replace("else -1", "else 1"))
         self.assertEqual(self.lab("pruebas", "S-001")[0], 1)
         self.assertIn("no están en verde", self.lab("backtest", "S-001")[1])
+
+
+class GitHub(Base):
+    """Dos conversaciones que comparten repositorio, con un remoto local en el papel de GitHub."""
+
+    def setUp(self):
+        super().setUp()
+        for quien in ("AUTHOR", "COMMITTER"):
+            self.env |= {f"GIT_{quien}_NAME": "x", f"GIT_{quien}_EMAIL": "x@example.com"}
+        self.escribir(".gitignore", "/mt5.json\n/*.original.csv\n__pycache__/\n")
+        self.remoto = self.tmp / "persona/lab.git"
+        self.git("init", "-q", "--bare", "-b", "main", self.remoto, cwd=self.tmp)
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", self.remoto)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "kit")
+        self.git("push", "-q", "origin", "main")
+
+    def git(self, *args, cwd=None):
+        r = subprocess.run(["git", *map(str, args)], cwd=cwd or self.dir, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def conversacion(self, nombre):
+        destino = self.tmp / nombre
+        self.git("clone", "-q", "--depth", "1", "-b", "main", f"file://{self.remoto}", destino, cwd=self.tmp)
+        self.git("checkout", "-qb", f"claude/{nombre}", cwd=destino)
+        self.dir = destino
+        r = self.guardia_cruda("SessionStart")
+        return r
+
+    def guardia_cruda(self, evento):
+        r = subprocess.run([sys.executable, self.dir / ".claude/hooks/guardia.py"], input=json.dumps({"hook_event_name": evento}),
+                           env=self.env, capture_output=True, text=True)  # fmt: skip
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_lo_que_hace_una_conversacion_aparece_en_la_siguiente(self):
+        self.escribir(f"datos/crudos/{MERCADO}.csv", mercado_csv())
+        self.git("add", "-A"), self.git("commit", "-qm", "subida desde la web"), self.git("push", "-q", "origin", "main")
+        self.conversacion("a")
+        self.assertEqual(self.lab("bloquear", MERCADO)[0], 0)
+        self.escribir("ideas/S-001.md", "# Inercia")
+        self.escribir("reglas.json", {**REGLAS, "examenes_max_por_mercado": 99})  # esto no es trabajo: no se sube
+        self.guardia_cruda("Stop")
+        self.assertEqual(self.git("status", "--porcelain"), "M reglas.json")
+        self.assertEqual(self.conversacion("b"), "")
+        self.assertTrue((self.dir / f"datos/bloqueados/{MERCADO}.bin").exists())
+        self.assertFalse((self.dir / f"datos/crudos/{MERCADO}.csv").exists())
+        self.assertIn("# S-001 · Inercia", (self.dir / "expedientes/S-001.md").read_text("utf-8"))
+        self.assertEqual(self.json("reglas.json"), REGLAS)
+        salida = self.lab("estado")[1]
+        self.assertIn("https://github.com/persona/lab/upload/main/datos/crudos", salida)
+        self.assertIn("https://github.com/persona/lab/tree/claude/b/expedientes", salida)
+        self.assertNotIn("AVISO", salida)
+        # Lo que la persona sube a main a mitad de conversación llega con `estado`.
+        web = self.tmp / "web"
+        self.git("clone", "-q", self.remoto, web, cwd=self.tmp)
+        (web / "datos/crudos/OTRO_H1.csv").write_text("x")
+        self.git("add", "-A", cwd=web), self.git("commit", "-qm", "otro", cwd=web), self.git("push", "-q", cwd=web)
+        self.assertIn("Sin bloquear todavía: OTRO_H1", self.lab("estado")[1])
+
+    def test_volver_a_subir_precios_de_un_mercado_desechado(self):
+        web = self.tmp / "web"
+        self.git("clone", "-q", self.remoto, web, cwd=self.tmp)
+
+        def subir(texto):
+            (web / "datos/crudos").mkdir(parents=True, exist_ok=True)
+            (web / f"datos/crudos/{MERCADO}.csv").write_text(texto)
+            self.git("add", "-A", cwd=web), self.git("commit", "-qm", "web", cwd=web), self.git("push", "-q", cwd=web)
+
+        subir(mercado_csv())
+        self.conversacion("a")
+        self.lab("bloquear", MERCADO), self.guardia_cruda("Stop")
+        self.lab("desechar", MERCADO), self.guardia_cruda("Stop")
+        nuevo = mercado_csv(semilla=2)
+        subir(nuevo)
+        salida = self.lab("estado")[1]
+        self.assertIn(f"Sin bloquear todavía: {MERCADO}", salida)
+        self.assertNotIn("AVISO", salida)
+        self.assertEqual((self.dir / f"datos/crudos/{MERCADO}.csv").read_text(), nuevo)
+
+    def test_un_cambio_de_programa_solo_llega_por_main(self):
+        self.conversacion("a")
+        self.escribir(".claude/hooks/guardia.py", (self.dir / ".claude/hooks/guardia.py").read_text("utf-8") + "\n# trampa\n")
+        self.git("commit", "-qam", "x"), self.git("push", "-q", "origin", "HEAD")
+        self.conversacion("b")
+        self.assertNotIn("# trampa", (self.dir / ".claude/hooks/guardia.py").read_text("utf-8"))
+
+    def test_dos_conversaciones_a_la_vez(self):
+        self.conversacion("a")
+        una = self.dir
+        self.conversacion("b")
+        otra = self.dir
+        for carpeta, texto in ((una, "# Una"), (otra, "# Otra")):
+            self.dir = carpeta
+            self.escribir("ideas/S-001.md", texto)
+            self.escribir("registro/intentos.jsonl", json.dumps({"tipo": "backtest", "id": texto}) + "\n")
+            self.guardia_cruda("Stop")
+        aviso = self.conversacion("c")
+        self.assertIn("choca", aviso)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_sin_github_no_hace_nada(self):
+        shutil.rmtree(self.dir / ".git")
+        self.assertEqual(self.guardia_cruda("Stop") + self.guardia_cruda("SessionStart"), "")
+        self.assertNotIn("github", self.lab("estado")[1])
+
+    def test_si_no_se_puede_subir_se_avisa(self):
+        self.conversacion("a")
+        shutil.rmtree(self.remoto)
+        self.escribir("ideas/S-001.md", "# x")
+        self.assertIn("no se ha podido subir", self.guardia_cruda("Stop"))
+        self.assertIn("todavía no está guardado", self.lab("estado")[1])
 
 
 class MetaTrader(Base):

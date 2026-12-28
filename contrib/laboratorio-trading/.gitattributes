@@ -1,0 +1,2 @@
+# Dos conversaciones a la vez: cuentan los intentos de ambas.
+registro/intentos.jsonl merge=union

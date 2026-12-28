@@ -9,7 +9,9 @@
 /examenes/
 /registro/
 /informes/
+/expedientes/
 /mt5/
+/.llave
 /mt5.json
 /*.original.csv
 __pycache__/

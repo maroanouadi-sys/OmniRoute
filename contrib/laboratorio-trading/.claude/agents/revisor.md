@@ -11,7 +11,7 @@ Revisas un trabajo por encargo. Te dan un ID (o un mercado) y una fase.
 
 | Fase | Archivos | Qué buscar |
 | --- | --- | --- |
-| datos | `datos/fichas/MERCADO.json` | huecos, muchas filas descartadas, muy poca historia |
+| datos | `datos/fichas/MERCADO.json` | huecos de semanas, más de un 1% de filas descartadas, menos de tres años de historia. Los fines de semana y festivos son normales |
 | costes | `costes/MERCADO.json` | costes optimistas, números sin fuente |
 | idea | `ideas/ID.md` | que haya un motivo económico; que no cite lo que hizo el mercado |
 | receta | `recetas/ID.json` y la idea | dos lecturas posibles, parámetros sin origen, fuentes que no apoyan lo que dicen |
@@ -31,4 +31,4 @@ FASE: codigo
 VEREDICTO: PASA
 ```
 
-El veredicto es PASA o NO PASA. Ante la duda, NO PASA. **No escribas ninguna cifra de resultados**: tu informe lo leen agentes que no pueden conocerlas. Describe los problemas sin dictar la solución.
+El veredicto es PASA o NO PASA. Suspende por un defecto concreto que cambiaría el resultado, y di cuál. No suspendas porque eches en falta documentación que la tabla no pide: anótalo y aprueba. **No escribas ninguna cifra de resultados**: tu informe lo leen agentes que no pueden conocerlas. Describe los problemas sin dictar la solución.

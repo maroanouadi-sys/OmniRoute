@@ -20,6 +20,7 @@ import statistics
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -42,6 +43,11 @@ FASES = {
     "mt5": ["mt5/{}.mq5"],
 }
 POR_MERCADO = ("datos", "costes")
+# Lo único que se guarda solo en GitHub, y lo único que se trae solo de otras conversaciones.
+TRABAJO = (
+    "datos", "ideas", "recetas", "costes", "pruebas", "estrategias", "resultados",
+    "examenes", "registro", "informes", "expedientes", "mt5", ".llave",
+)  # fmt: skip
 
 
 class Alto(Exception):
@@ -179,8 +185,22 @@ def descifrar(blob):
 # ---------------------------------------------------------------- datos
 
 
+def momento(sello):
+    """Hora UTC sin zona, a partir de los formatos de MetaTrader, Dukascopy, TradingView e ISO."""
+    if re.fullmatch(r"\d{9,10}", sello):
+        return datetime.fromtimestamp(int(sello), timezone.utc).replace(tzinfo=None)
+    sello = re.sub(r"^(\d{2})\.(\d{2})\.(\d{4})", r"\3-\2-\1", sello)
+    sello = re.sub(r"^(\d{4})[./](\d{2})[./](\d{2})", r"\1-\2-\3", sello)
+    t = datetime.fromisoformat(re.sub(r" (?:GMT|UTC)(?=[+-]|$)", "", sello))
+    return t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo else t
+
+
 def leer_velas(texto):
-    """CSV corriente (time,open,high,low,close,volume) o exportado por MetaTrader 5."""
+    """CSV corriente (time,open,high,low,close,volume) o exportado por MetaTrader 5 o Dukascopy.
+
+    Devuelve las velas y cuántas filas se han apartado por ilegibles, repetidas o planas
+    (sin volumen ni movimiento: horas con el mercado cerrado).
+    """
     texto = texto.lstrip("\ufeff")
     primera = texto.split("\n", 1)[0]
     separador = max("\t;,", key=primera.count)
@@ -190,32 +210,36 @@ def leer_velas(texto):
     def columna(*nombres):
         return next((cab.index(n) for n in nombres if n in cab), None)
 
-    fecha, hora = columna("date", "datetime", "timestamp"), columna("time")
+    fecha = columna("date", "datetime", "timestamp", "gmt time", "utc", "local time")
+    hora = columna("time")
     if fecha is None:
         fecha, hora = hora, None
     precios = [columna(n) for n in ("open", "high", "low", "close")]
     vol = columna("tickvol", "tick_volume", "volume", "vol")
     if fecha is None or None in precios:
         raise Alto(f"no reconozco las columnas: {', '.join(cab)}")
-    velas, malas, repetidas = {}, 0, 0
+    velas, aparte = {}, {"filas_leidas": 0, "filas_descartadas": 0, "filas_repetidas": 0, "filas_planas": 0}
     for fila in filas:
         if not fila:
             continue
+        aparte["filas_leidas"] += 1
         try:
             sello = fila[fecha].strip() + (" " + fila[hora].strip() if hora is not None else "")
-            t = datetime.fromisoformat(sello.replace(".", "-", 2)).replace(tzinfo=None).isoformat()
+            t = momento(sello).isoformat()
             a, x, n, c = (float(fila[i]) for i in precios)
-            v = float(fila[vol]) if vol is not None else 0.0
+            v = float(fila[vol]) if vol is not None else 1.0
             if not (0 < n <= min(a, c) <= max(a, c) <= x < math.inf):
                 raise ValueError
         except (ValueError, IndexError):
-            malas += 1
+            aparte["filas_descartadas"] += 1
             continue
-        if t in velas:
-            repetidas += 1
+        if v == 0 and x == n:
+            aparte["filas_planas"] += 1
+        elif t in velas:
+            aparte["filas_repetidas"] += 1
         else:
             velas[t] = [t, a, x, n, c, v]
-    return [velas[t] for t in sorted(velas)], malas, repetidas
+    return [velas[t] for t in sorted(velas)], aparte
 
 
 def a_csv(velas):
@@ -230,7 +254,7 @@ def bloquear(mercado):
         raise Alto(f"falta datos/crudos/{mercado}.csv")
     original = crudo.read_bytes()
     codificacion = "utf-16" if original[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
-    velas, malas, repetidas = leer_velas(original.decode(codificacion))
+    velas, aparte = leer_velas(original.decode(codificacion))
     if len(velas) < 1000:
         raise Alto(f"solo hay {len(velas)} velas válidas; hacen falta 1000")
     corte = len(velas) * (100 - leer("reglas.json")["porcentaje_bloqueado"]) // 100
@@ -253,13 +277,35 @@ def bloquear(mercado):
             "fin_visible": visibles[-1][0],
             "velas_visibles": corte,
             "velas_bloqueadas": len(velas) - corte,
-            "filas_descartadas": malas,
-            "filas_repetidas": repetidas,
-            "mayor_hueco_visible": f"{momentos[hueco] - momentos[hueco - 1]} antes de {visibles[hueco][0]}",
+            **aparte,
+            "mayor_hueco_visible": {
+                "ultima_vela_antes": visibles[hueco - 1][0],
+                "primera_vela_despues": visibles[hueco][0],
+                "horas": (momentos[hueco] - momentos[hueco - 1]).total_seconds() / 3600,
+            },
+            "como_se_hizo": "Se leen todas las filas. Se apartan las ilegibles o con precios imposibles (descartadas), "
+            "las de hora repetida y las planas (sin volumen ni movimiento, mercado cerrado). Las demás se ordenan por "
+            "hora y se cortan por número de velas; las reglas son iguales para la parte visible y la bloqueada.",
         },
     )
     crudo.unlink()  # sigue entero, cifrado, en datos/bloqueados/: `lab.py recuperar`
     print(f"{mercado}: {corte} velas visibles, {len(velas) - corte} bloqueadas. Ficha en datos/fichas/{mercado}.json")
+
+
+def desechar(mercado):
+    """Deshace el bloqueo de unos datos malos. Solo si nadie ha probado nada con ellos."""
+    if mercado_usado(mercado):
+        raise Alto(f"ya hay backtests con {mercado}: sus datos no se cambian")
+    original = RAIZ / f"datos/bloqueados/{mercado}.original"
+    if not original.exists():
+        raise Alto(f"{mercado} no está bloqueado")
+    # Sigue cifrado: ni lo ve nadie ni git lo confunde con el archivo que lo sustituya.
+    aparte = RAIZ / f"datos/desechados/{mercado}-{time.time_ns()}.original"
+    aparte.parent.mkdir(parents=True, exist_ok=True)
+    original.rename(aparte)
+    for ruta in (RAIZ / f"datos/bloqueados/{mercado}.bin", *(RAIZ / f.format(mercado) for f in FASES["datos"])):
+        ruta.unlink(missing_ok=True)
+    print(f"{mercado}: datos desechados. La persona puede subir otro {mercado}.csv")
 
 
 # ---------------------------------------------------------------- motor
@@ -561,17 +607,107 @@ def etapa(sid):
     return " ".join(partes)
 
 
+def titulo(sid):
+    ruta = RAIZ / f"ideas/{sid}.md"
+    return ruta.read_text("utf-8").strip().split("\n", 1)[0].lstrip("# ") if ruta.exists() else "sin idea"
+
+
 def estado():
+    avisos = traer_de_github()
     for ficha in sorted((RAIZ / "datos/fichas").glob("*.json")):
         m = ficha.stem
         costes = revisada("costes", m) if huella("costes", m) else "faltan"
         print(f"{m}: datos={revisada('datos', m)} costes={costes}")
-    crudos = sorted(p.stem for p in (RAIZ / "datos/crudos").glob("*.csv"))
+    crudos = sorted(p.stem for p in (RAIZ / "datos/crudos").glob("*.csv") if not huella("datos", p.stem))
     if crudos:
         print("Sin bloquear todavía:", ", ".join(crudos))
     for idea in sorted((RAIZ / "ideas").glob("S-*.md")):
-        titulo = idea.read_text("utf-8").strip().split("\n", 1)[0].lstrip("# ")
-        print(f"{idea.stem} «{titulo}»\n    {etapa(idea.stem)}")
+        print(f"{idea.stem} «{titulo(idea.stem)}»\n    {etapa(idea.stem)}")
+    web = direccion_github()
+    if web:
+        print(f"Para la persona: añadir un mercado, {web}/upload/main/datos/crudos")
+        if any((RAIZ / "expedientes").glob("S-*.md")):
+            print(f"Para la persona: cifras de cada estrategia, {web}/tree/{rama()}/expedientes")
+        if not guardar_en_github():
+            avisos.append("hay trabajo que todavía no está guardado en GitHub")
+    for aviso in avisos:
+        print("AVISO:", aviso)
+
+
+# ---------------------------------------------------------------- copia en GitHub
+# Solo actúa si esta carpeta es la raíz de un repositorio con remoto. En la nube la máquina
+# se borra al acabar: lo que no se sube, se pierde.
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", str(RAIZ), *args], capture_output=True, text=True, timeout=90)
+
+
+def direccion_github():
+    try:
+        raiz = git("rev-parse", "--show-toplevel").stdout.strip()
+        if not raiz or Path(raiz).resolve() != RAIZ.resolve():
+            return None
+        m = re.search(r"([^/:]+)/([^/]+?)(?:\.git)?/?$", git("remote", "get-url", "origin").stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return f"https://github.com/{m[1]}/{m[2]}" if m else None
+
+
+def rama():
+    return git("branch", "--show-current").stdout.strip()
+
+
+def es_trabajo(ruta):
+    return ruta.split("/", 1)[0] in TRABAJO
+
+
+def traer_de_github():
+    """Reúne lo que dejaron otras conversaciones. Los cambios de programa solo llegan por main."""
+    if not direccion_github() or git("status", "--porcelain").stdout.strip():
+        return []
+    if (RAIZ / ".git/shallow").exists():
+        git("fetch", "--unshallow", "origin")
+    if git("fetch", "origin", "+refs/heads/*:refs/remotes/origin/*").returncode:
+        return ["no se ha podido consultar GitHub"]
+    avisos = []
+    ramas = git("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes/origin").stdout.split()
+    for otra in ramas:
+        if "/" not in otra or otra == "origin/HEAD" or git("merge-base", "--is-ancestor", otra, "HEAD").returncode == 0:
+            continue
+        cambios = git("diff", "--name-only", f"HEAD...{otra}").stdout.splitlines()
+        if otra != "origin/main" and not all(map(es_trabajo, cambios)):
+            continue
+        if git("-c", "merge.renames=false", "merge", "--no-edit", otra).returncode:
+            # Volver a subir los precios de un mercado desechado no es un choque: vale el archivo nuevo.
+            choques = git("diff", "--name-only", "--diff-filter=U").stdout.splitlines()
+            if choques and all(c.startswith("datos/crudos/") for c in choques):
+                git("add", "--", *choques)
+                if git("commit", "--no-edit").returncode == 0:
+                    continue
+            git("merge", "--abort")
+            avisos.append(f"el trabajo de {otra} choca con el de esta conversación y no se ha incorporado")
+    return avisos
+
+
+def guardar_en_github():
+    """Devuelve True si todo queda subido (o si aquí no hay nada que subir)."""
+    if not direccion_github():
+        return True
+    for idea in (RAIZ / "ideas").glob("S-*.md"):
+        guardar(f"expedientes/{idea.stem}.md", texto_expediente(idea.stem))
+    presentes = [t for t in TRABAJO if (RAIZ / t).exists() or git("ls-files", "--", t).stdout]
+    if presentes:
+        git("add", "-A", "--", *presentes)
+    if git("diff", "--cached", "--quiet").returncode:
+        git("commit", "-m", "laboratorio: guardar trabajo")
+    if not git("log", "--oneline", "HEAD", "--not", "--remotes").stdout.strip():
+        return True
+    for espera in (0, 2, 5):
+        time.sleep(espera)
+        if git("push", "-u", "origin", f"HEAD:refs/heads/{rama()}").returncode == 0:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- MetaTrader 5
@@ -644,24 +780,63 @@ def mt5_instalar(sid):
 # ---------------------------------------------------------------- órdenes de la persona
 
 
-def expediente(sid):
-    print(f"{sid}\n{etapa(sid)}\n")
-    for ruta in (f"recetas/{sid}.json", *FASES["resultados"], f"examenes/{sid}.json"):
-        ruta = ruta.format(sid)
-        if (RAIZ / ruta).exists():
-            print(f"== {ruta}\n{(RAIZ / ruta).read_text('utf-8')}")
-    print(f"Estrategias probadas en total: {len(registro('backtest'))}. Exámenes abiertos: {len(registro('examen'))}")
+def texto_expediente(sid):
+    lineas = [f"# {sid} · {titulo(sid)}", "", f"`{etapa(sid)}`", ""]
+    numero = lambda x: f"{x:,.2f}".replace(",", " ").replace(".", ",")
+    filas = [("Backtest", f"resultados/{sid}/backtest.json"), ("Examen con el 30% bloqueado", f"examenes/{sid}.json")]
+    filas = [(n, leer(r)) for n, r in filas if (RAIZ / r).exists()]
+    if filas:
+        lineas += ["| | " + " | ".join(n for n, _ in filas) + " |", "| --- " * (len(filas) + 1) + "|"]
+        lineas.append("| **Veredicto** | " + " | ".join("PASA" if r["pasa"] else "**NO PASA**" for _, r in filas) + " |")
+        for nombre, clave in (
+            ("Operaciones", "operaciones"), ("Sharpe", "sharpe"), ("Rentabilidad total, %", "retorno_total_pct"),
+            ("Comprar y mantener, %", "comprar_y_mantener_pct"), ("Caída máxima, %", "caida_max_pct"),
+            ("Tiempo en mercado, %", "tiempo_en_mercado_pct"),
+        ):  # fmt: skip
+            valores = [r["metricas"][clave] for _, r in filas]
+            lineas.append(f"| {nombre} | " + " | ".join(str(v) if isinstance(v, int) else numero(v) for v in valores) + " |")
+        for nombre, clave in (("Desde", "desde"), ("Hasta", "hasta")):
+            lineas.append(f"| {nombre} | " + " | ".join(r["metricas"][clave][:10] for _, r in filas) + " |")
+        lineas.append("")
+    if (RAIZ / f"resultados/{sid}/deflactado.json").exists():
+        d = leer(f"resultados/{sid}/deflactado.json")
+        lineas.append(
+            f"- **¿Suerte?** {numero(100 * d['probabilidad_de_que_sea_real'])}% de que no lo sea, "
+            f"contando {d['intentos_contados']} intentos (mínimo {numero(100 * d['minimo'])}%)."
+        )
+    if (RAIZ / f"resultados/{sid}/estres.json").exists():
+        e = leer(f"resultados/{sid}/estres.json")
+        golpes = "; ".join(f"{n}: {numero(m['retorno_total_pct'])}%" for n, m in e["golpes"].items())
+        lineas.append(f"- **Estrés.** {golpes}. Ganan {numero(e['vecinos_rentables_pct'])}% de los parámetros vecinos.")
+    if (RAIZ / f"recetas/{sid}.json").exists():
+        r = leer(f"recetas/{sid}.json")
+        lineas += ["", "## La estrategia", "", f"- **Mercado:** {r['mercado']}", f"- **Por qué:** {r['hipotesis']}"]
+        lineas += [f"- **Entrada:** {r['entrada']}", f"- **Salida:** {r['salida']}"]
+        lineas.append("- **Parámetros:** " + ", ".join(f"{k} = {v}" for k, v in r["parametros"].items()))
+        lineas += [f"- **Fuente:** {f['titulo']} ({f['anio']}) {f.get('url', '')}" for f in r["fuentes"]]
+    probadas, abiertos = len(registro("backtest")), len(registro("examen"))
+    lineas += ["", "## Para decidir", "", f"Estrategias probadas en total: {probadas}. Exámenes abiertos: {abiertos}."]
     demo = [r for r in registro("demo") if r["id"] == sid]
     if demo:
         dias = (datetime.now(timezone.utc) - datetime.fromisoformat(demo[0]["cuando"])).days
-        print(f"Instalada en demo hace {dias} días. Pasarla a dinero real es decisión tuya y se hace a mano (README)")
+        lineas.append(f"Instalada en demo hace {dias} días.")
     else:
-        print("Todavía no está en demo")
+        lineas.append("Todavía no está en demo.")
+    lineas.append("Pasarla a dinero real es decisión tuya y se hace a mano.")
+    return "\n".join(lineas)
+
+
+def expediente(sid):
+    print(texto_expediente(sid))
 
 
 def recuperar(mercado):
     destino = RAIZ / f"{mercado}.original.csv"
-    destino.write_bytes(descifrar((RAIZ / f"datos/bloqueados/{mercado}.original").read_bytes()))
+    copias = [*sorted((RAIZ / "datos/desechados").glob(f"{mercado}-*.original")), RAIZ / f"datos/bloqueados/{mercado}.original"]
+    copias = [c for c in copias if c.exists()]
+    if not copias:
+        raise Alto(f"no hay ninguna copia de {mercado}")
+    destino.write_bytes(descifrar(copias[-1].read_bytes()))
     print(f"Archivo original completo en {destino}. Sácalo de aquí: contiene los datos del examen")
 
 
@@ -669,7 +844,7 @@ CON_ID = {
     "validar": validar, "pruebas": pruebas, "backtest": backtest, "deflactar": deflactar,
     "estres": estres, "examen": examen, "mt5-instalar": mt5_instalar, "expediente": expediente,
 }  # fmt: skip
-CON_MERCADO = {"bloquear": bloquear, "recuperar": recuperar}
+CON_MERCADO = {"bloquear": bloquear, "desechar": desechar, "recuperar": recuperar}
 SIN_NADA = {"estado": estado, "mt5-comprobar": mt5_comprobar}
 
 
