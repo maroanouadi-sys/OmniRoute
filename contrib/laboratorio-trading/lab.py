@@ -628,8 +628,9 @@ def estado():
         print(f"Para la persona: añadir un mercado, {web}/upload/main/datos/crudos")
         if any((RAIZ / "expedientes").glob("S-*.md")):
             print(f"Para la persona: cifras de cada estrategia, {web}/tree/{rama()}/expedientes")
-        if not guardar_en_github():
-            avisos.append("hay trabajo que todavía no está guardado en GitHub")
+        problema = guardar_en_github() or problema_de_privacidad()
+        if problema:
+            avisos.append(problema)
     for aviso in avisos:
         print("AVISO:", aviso)
 
@@ -690,24 +691,51 @@ def traer_de_github():
     return avisos
 
 
+def problema_de_privacidad():
+    """Vacío si el repositorio es privado. Si es público o no se puede saber, el motivo para no guardar."""
+    web = direccion_github()
+    if not web:
+        return ""
+    ruta = web.removeprefix("https://github.com/")
+    try:
+        r = subprocess.run(["gh", "api", f"repos/{ruta}", "--jq", ".private"], capture_output=True, text=True, timeout=30)
+        privado = r.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        privado = ""
+    if privado == "true":
+        return ""
+    if privado == "false":
+        return (
+            "este repositorio es PÚBLICO, así que no se guarda nada en él y el trabajo se perderá al cerrar. "
+            f"Hazlo privado en {web}/settings (abajo del todo, «Change repository visibility»)"
+        )
+    return "no se ha podido comprobar que el repositorio sea privado, así que no se guarda nada en GitHub"
+
+
 def guardar_en_github():
-    """Devuelve True si todo queda subido (o si aquí no hay nada que subir)."""
+    """Sube el trabajo. Devuelve vacío si todo está subido, o el motivo por el que no."""
     if not direccion_github():
-        return True
+        return ""
     for idea in (RAIZ / "ideas").glob("S-*.md"):
         guardar(f"expedientes/{idea.stem}.md", texto_expediente(idea.stem))
     presentes = [t for t in TRABAJO if (RAIZ / t).exists() or git("ls-files", "--", t).stdout]
+    sin_subir = lambda: git("log", "--oneline", "HEAD", "--not", "--remotes").stdout.strip()
+    if not (presentes and git("status", "--porcelain", "--", *presentes).stdout.strip()) and not sin_subir():
+        return ""
+    problema = problema_de_privacidad()
+    if problema:
+        return problema
     if presentes:
         git("add", "-A", "--", *presentes)
     if git("diff", "--cached", "--quiet").returncode:
         git("commit", "-m", "laboratorio: guardar trabajo")
-    if not git("log", "--oneline", "HEAD", "--not", "--remotes").stdout.strip():
-        return True
+    if not sin_subir():
+        return ""
     for espera in (0, 2, 5):
         time.sleep(espera)
         if git("push", "-u", "origin", f"HEAD:refs/heads/{rama()}").returncode == 0:
-            return True
-    return False
+            return ""
+    return "hay trabajo que todavía no está guardado en GitHub"
 
 
 # ---------------------------------------------------------------- MetaTrader 5

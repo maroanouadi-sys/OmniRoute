@@ -458,6 +458,13 @@ class GitHub(Base):
         for quien in ("AUTHOR", "COMMITTER"):
             self.env |= {f"GIT_{quien}_NAME": "x", f"GIT_{quien}_EMAIL": "x@example.com"}
         self.escribir(".gitignore", "/mt5.json\n/*.original.csv\n__pycache__/\n")
+        # Un `gh` de mentira que contesta lo que diga el archivo «privado».
+        gh = self.tmp / "bin/gh"
+        gh.parent.mkdir()
+        gh.write_text(f'#!/bin/sh\n[ "$2" = repos/persona/lab ] && cat "{self.tmp}/privado"\n')
+        gh.chmod(0o755)
+        self.env["PATH"] = f"{gh.parent}{os.pathsep}{self.env['PATH']}"
+        (self.tmp / "privado").write_text("true")
         self.remoto = self.tmp / "persona/lab.git"
         self.git("init", "-q", "--bare", "-b", "main", self.remoto, cwd=self.tmp)
         self.git("init", "-q", "-b", "main")
@@ -556,11 +563,24 @@ class GitHub(Base):
         self.assertEqual(self.guardia_cruda("Stop") + self.guardia_cruda("SessionStart"), "")
         self.assertNotIn("github", self.lab("estado")[1])
 
+    def test_en_un_repositorio_publico_no_sube_nada(self):
+        for respuesta, motivo in (("false", "PÚBLICO"), ("", "comprobar")):
+            (self.tmp / "privado").write_text(respuesta)
+            self.assertIn(motivo, self.conversacion(f"a{respuesta}"))
+            self.escribir("ideas/S-001.md", "# Secreta")
+            self.assertIn(motivo, json.loads(self.guardia_cruda("Stop"))["systemMessage"])
+            self.assertIn(motivo, self.lab("estado")[1])
+            self.assertEqual(self.git("log", "--oneline", "HEAD", "--not", "origin/main"), "")
+            self.assertEqual(self.git("for-each-ref", "--format=%(refname)", cwd=self.remoto), "refs/heads/main")
+        (self.tmp / "privado").write_text("true")
+        self.assertEqual(self.guardia_cruda("Stop"), "")
+        self.assertIn("claude/a", self.git("for-each-ref", "--format=%(refname)", cwd=self.remoto))
+
     def test_si_no_se_puede_subir_se_avisa(self):
         self.conversacion("a")
         shutil.rmtree(self.remoto)
         self.escribir("ideas/S-001.md", "# x")
-        self.assertIn("no se ha podido subir", self.guardia_cruda("Stop"))
+        self.assertIn("todavía no está guardado", json.loads(self.guardia_cruda("Stop"))["systemMessage"])
         self.assertIn("todavía no está guardado", self.lab("estado")[1])
 
 

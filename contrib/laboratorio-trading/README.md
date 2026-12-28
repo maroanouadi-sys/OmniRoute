@@ -30,7 +30,7 @@ No dependen de que el agente obedezca. `.claude/hooks/guardia.py` revisa cada ac
 
 ## Empezar en la nube
 
-Necesita que el laboratorio sea un repositorio **privado** tuyo en GitHub.
+Necesita que el laboratorio sea un repositorio **privado** tuyo en GitHub. Si es público, no guarda nada en él: tus estrategias quedarían a la vista.
 
 1. **Consigue los precios.** En el [exportador de Dukascopy](https://www.dukascopy.com/swiss/english/marketwatch/historical/), gratis y desde el navegador, elige EUR/USD, velas de una hora, hora GMT y todos los años que puedas. También vale una exportación de MetaTrader 5.
 2. **Súbelos** a la carpeta `datos/crudos` del repositorio, con el nombre del mercado y el marco temporal: `EURUSD_H1.csv`. GitHub admite hasta 25 MB por archivo desde la web.

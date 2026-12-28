@@ -245,7 +245,7 @@ def main():
     d = json.load(sys.stdin)
     evento = d["hook_event_name"]
     if evento == "SessionStart":
-        avisos = lab.traer_de_github()
+        avisos = [a for a in (*lab.traer_de_github(), lab.problema_de_privacidad()) if a]
         if avisos:
             print("AVISO del laboratorio, díselo a la persona: " + "; ".join(avisos))
         return
@@ -256,8 +256,9 @@ def main():
         except No as e:
             print(json.dumps({"decision": "block", "reason": str(e)}))
             return
-        if not lab.guardar_en_github():
-            print(json.dumps({"systemMessage": "El trabajo no se ha podido subir a GitHub. Se reintentará."}))
+        problema = lab.guardar_en_github()
+        if problema:
+            print(json.dumps({"systemMessage": f"Laboratorio: {problema}."}))
         return
     salida = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
     try:
