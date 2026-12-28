@@ -1,0 +1,22 @@
+{
+  "casos": [
+    {
+      "nombre": "sin historia suficiente no hay posición",
+      "parametros": { "rapida": 2, "lenta": 3 },
+      "velas": [10, 11],
+      "esperado": { "0": 0, "1": 0 }
+    },
+    {
+      "nombre": "subida: la media rápida supera a la lenta",
+      "parametros": { "rapida": 2, "lenta": 3 },
+      "velas": [10, 11, 12],
+      "esperado": { "2": 1 }
+    },
+    {
+      "nombre": "bajada: fuera del mercado (cada vela puede ser [apertura, máximo, mínimo, cierre])",
+      "parametros": { "rapida": 2, "lenta": 3 },
+      "velas": [[12, 12.5, 11.5, 12], [12, 12, 10.5, 11], [11, 11, 9.5, 10]],
+      "esperado": { "2": 0 }
+    }
+  ]
+}

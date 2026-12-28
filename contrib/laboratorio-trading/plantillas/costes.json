@@ -1,0 +1,8 @@
+{
+  "mercado": "EURUSD_H1",
+  "spread_pct": 0.01,
+  "comision_pct": 0.003,
+  "deslizamiento_pct": 0.005,
+  "swap_anual_pct": 2.0,
+  "fuente": "De dónde sale cada número y por qué es prudente"
+}

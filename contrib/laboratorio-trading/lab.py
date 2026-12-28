@@ -1,0 +1,695 @@
+#!/usr/bin/env python3
+"""Laboratorio de trading. Solo biblioteca estándar.
+
+Ninguna orden que use un agente imprime métricas: quedan en resultados/ y examenes/, y
+.claude/hooks/guardia.py decide quién puede leer esas carpetas. Las únicas órdenes que
+enseñan cifras o datos originales, `expediente` y `recuperar`, son para la persona.
+"""
+
+import csv
+import hashlib
+import hmac
+import io
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import statistics
+import subprocess
+import sys
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+RAIZ = Path(os.environ.get("LAB_RAIZ") or Path(__file__).resolve().parent)
+CODIGO = Path(__file__).resolve().parent
+ID = re.compile(r"S-\d{3}")
+MERCADO = re.compile(r"[A-Z0-9][A-Za-z0-9._-]{1,30}")
+
+# Lo que mira el revisor en cada fase. Su visto bueno queda atado a la huella de estos
+# archivos: si alguien los cambia después, deja de valer.
+FASES = {
+    "datos": ["datos/visibles/{}.csv", "datos/fichas/{}.json"],
+    "costes": ["costes/{}.json"],
+    "idea": ["ideas/{}.md"],
+    "receta": ["recetas/{}.json"],
+    "pruebas": ["pruebas/{}.json"],
+    "codigo": ["estrategias/{}.py"],
+    "resultados": [f"resultados/{{}}/{n}.json" for n in ("backtest", "deflactado", "estres")],
+    "examen": ["examenes/{}.json"],
+    "mt5": ["mt5/{}.mq5"],
+}
+POR_MERCADO = ("datos", "costes")
+
+
+class Alto(Exception):
+    """Una regla del laboratorio impide seguir."""
+
+
+# ---------------------------------------------------------------- archivos
+
+
+def leer(ruta):
+    try:
+        return json.loads((RAIZ / ruta).read_text("utf-8"))
+    except FileNotFoundError:
+        raise Alto(f"falta {ruta}") from None
+    except json.JSONDecodeError as e:
+        raise Alto(f"{ruta} no es JSON válido: {e}") from None
+
+
+def guardar(ruta, datos):
+    destino = RAIZ / ruta
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    texto = datos if isinstance(datos, str) else json.dumps(datos, ensure_ascii=False, indent=2)
+    destino.write_text(texto + "\n", "utf-8")
+
+
+def ahora():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def registro(tipo=None):
+    ruta = RAIZ / "registro/intentos.jsonl"
+    lineas = ruta.read_text("utf-8").splitlines() if ruta.exists() else []
+    return [r for r in map(json.loads, lineas) if tipo in (None, r["tipo"])]
+
+
+def anotar(tipo, **datos):
+    ruta = RAIZ / "registro/intentos.jsonl"
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    with ruta.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"cuando": ahora(), "tipo": tipo, **datos}, ensure_ascii=False) + "\n")
+
+
+def huella(fase, clave):
+    h = hashlib.sha256()
+    for plantilla in FASES[fase]:
+        ruta = RAIZ / plantilla.format(clave)
+        if not ruta.exists():
+            return None
+        h.update(hashlib.sha256(ruta.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def congelada(sid):
+    return (RAIZ / f"resultados/{sid}/backtest.json").exists()
+
+
+def mercado_usado(mercado):
+    return any(r["mercado"] == mercado for r in registro("backtest"))
+
+
+def revisada(fase, clave):
+    ruta = RAIZ / f"informes/revisor/{clave}-{fase}.json"
+    if not ruta.exists():
+        return "pendiente"
+    informe = leer(ruta)
+    if informe["huella"] != huella(fase, clave):
+        return "caducada"
+    return informe["veredicto"]
+
+
+def exigir_revision(sid, mercado, *fases):
+    for fase in fases:
+        clave = mercado if fase in POR_MERCADO else sid
+        estado = revisada(fase, clave)
+        if estado != "PASA":
+            raise Alto(f"el revisor no ha aprobado «{fase}» de {clave} (está: {estado})")
+
+
+def validar_receta(r):
+    if not isinstance(r, dict):
+        raise Alto("la receta debe ser un objeto JSON")
+    if not ID.fullmatch(str(r.get("id", ""))):
+        raise Alto("receta: «id» debe ser como S-001")
+    if not MERCADO.fullmatch(str(r.get("mercado", ""))):
+        raise Alto("receta: «mercado» debe ser como EURUSD_H1")
+    for campo in ("hipotesis", "entrada", "salida"):
+        if not isinstance(r.get(campo), str) or not r[campo].strip():
+            raise Alto(f"receta: falta «{campo}»")
+    p = r.get("parametros")
+    if not isinstance(p, dict) or not all(isinstance(v, (int, float, str)) for v in p.values()):
+        raise Alto("receta: «parametros» debe tener un único valor fijo por parámetro, sin rangos")
+    fuentes = r.get("fuentes")
+    if not isinstance(fuentes, list) or not fuentes:
+        raise Alto("receta: hace falta al menos una fuente")
+    corte = leer(f"datos/fichas/{r['mercado']}.json")["fin_visible"]
+    for f in fuentes:
+        if not isinstance(f, dict) or not f.get("titulo") or not isinstance(f.get("anio"), int):
+            raise Alto("receta: cada fuente necesita «titulo», «anio» (número) y «url»")
+        if f["anio"] > int(corte[:4]):
+            raise Alto(f"receta: «{f['titulo']}» es posterior al corte ({corte[:10]}): ya conoce el 30% bloqueado")
+    return r
+
+
+# ---------------------------------------------------------------- candado
+
+
+def llave():
+    ruta = Path(os.environ.get("LAB_LLAVE") or Path.home() / ".laboratorio-trading/llave")
+    if not ruta.exists():
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        with os.fdopen(os.open(ruta, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(secrets.token_bytes(32))
+    return ruta.read_bytes()
+
+
+def _flujo(clave, nonce, datos):
+    n = len(datos)
+    flujo = hashlib.shake_256(b"cifrar" + clave + nonce).digest(n)
+    return (int.from_bytes(datos, "big") ^ int.from_bytes(flujo, "big")).to_bytes(n, "big")
+
+
+def cifrar(datos):
+    clave, nonce = llave(), secrets.token_bytes(16)
+    cuerpo = nonce + _flujo(clave, nonce, datos)
+    return hmac.digest(clave, cuerpo, "sha256") + cuerpo
+
+
+def descifrar(blob):
+    clave, sello, cuerpo = llave(), blob[:32], blob[32:]
+    if not hmac.compare_digest(sello, hmac.digest(clave, cuerpo, "sha256")):
+        raise Alto("los datos bloqueados están alterados o la llave no es la suya")
+    return _flujo(clave, cuerpo[:16], cuerpo[16:])
+
+
+# ---------------------------------------------------------------- datos
+
+
+def leer_velas(texto):
+    """CSV corriente (time,open,high,low,close,volume) o exportado por MetaTrader 5."""
+    texto = texto.lstrip("\ufeff")
+    primera = texto.split("\n", 1)[0]
+    separador = max("\t;,", key=primera.count)
+    filas = csv.reader(io.StringIO(texto), delimiter=separador)
+    cab = [c.strip().strip("<>").lower() for c in next(filas, [])]
+
+    def columna(*nombres):
+        return next((cab.index(n) for n in nombres if n in cab), None)
+
+    fecha, hora = columna("date", "datetime", "timestamp"), columna("time")
+    if fecha is None:
+        fecha, hora = hora, None
+    precios = [columna(n) for n in ("open", "high", "low", "close")]
+    vol = columna("tickvol", "tick_volume", "volume", "vol")
+    if fecha is None or None in precios:
+        raise Alto(f"no reconozco las columnas: {', '.join(cab)}")
+    velas, malas, repetidas = {}, 0, 0
+    for fila in filas:
+        if not fila:
+            continue
+        try:
+            sello = fila[fecha].strip() + (" " + fila[hora].strip() if hora is not None else "")
+            t = datetime.fromisoformat(sello.replace(".", "-", 2)).replace(tzinfo=None).isoformat()
+            a, x, n, c = (float(fila[i]) for i in precios)
+            v = float(fila[vol]) if vol is not None else 0.0
+            if not (0 < n <= min(a, c) <= max(a, c) <= x < math.inf):
+                raise ValueError
+        except (ValueError, IndexError):
+            malas += 1
+            continue
+        if t in velas:
+            repetidas += 1
+        else:
+            velas[t] = [t, a, x, n, c, v]
+    return [velas[t] for t in sorted(velas)], malas, repetidas
+
+
+def a_csv(velas):
+    return "time,open,high,low,close,volume\n" + "".join(",".join(map(str, v)) + "\n" for v in velas)
+
+
+def bloquear(mercado):
+    crudo = RAIZ / f"datos/crudos/{mercado}.csv"
+    if (RAIZ / f"datos/bloqueados/{mercado}.bin").exists():
+        raise Alto(f"{mercado} ya está bloqueado: volver a partirlo enseñaría datos del examen")
+    if not crudo.exists():
+        raise Alto(f"falta datos/crudos/{mercado}.csv")
+    original = crudo.read_bytes()
+    codificacion = "utf-16" if original[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+    velas, malas, repetidas = leer_velas(original.decode(codificacion))
+    if len(velas) < 1000:
+        raise Alto(f"solo hay {len(velas)} velas válidas; hacen falta 1000")
+    corte = len(velas) * (100 - leer("reglas.json")["porcentaje_bloqueado"]) // 100
+    carpeta = RAIZ / "datos/bloqueados"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    for nombre, contenido in (("original", original), ("bin", a_csv(velas[corte:]).encode())):
+        ruta = carpeta / f"{mercado}.{nombre}"
+        ruta.write_bytes(cifrar(contenido))
+        if descifrar(ruta.read_bytes()) != contenido:
+            raise Alto("la copia cifrada no coincide; el original sigue en su sitio")
+    visibles = velas[:corte]
+    momentos = [datetime.fromisoformat(v[0]) for v in visibles]
+    hueco = max(range(1, corte), key=lambda i: momentos[i] - momentos[i - 1])
+    guardar(f"datos/visibles/{mercado}.csv", a_csv(visibles).rstrip("\n"))
+    guardar(
+        f"datos/fichas/{mercado}.json",
+        {
+            "mercado": mercado,
+            "inicio": visibles[0][0],
+            "fin_visible": visibles[-1][0],
+            "velas_visibles": corte,
+            "velas_bloqueadas": len(velas) - corte,
+            "filas_descartadas": malas,
+            "filas_repetidas": repetidas,
+            "mayor_hueco_visible": f"{momentos[hueco] - momentos[hueco - 1]} antes de {visibles[hueco][0]}",
+        },
+    )
+    crudo.unlink()  # sigue entero, cifrado, en datos/bloqueados/: `lab.py recuperar`
+    print(f"{mercado}: {corte} velas visibles, {len(velas) - corte} bloqueadas. Ficha en datos/fichas/{mercado}.json")
+
+
+# ---------------------------------------------------------------- motor
+
+
+def posiciones(codigo, parametros, velas, plazo=900):
+    entorno = {k: os.environ[k] for k in ("SYSTEMROOT", "PATH") if k in os.environ}
+    proceso = subprocess.Popen(
+        [sys.executable, "-I", "-X", "utf8", str(CODIGO / "ejecutor.py")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, encoding="utf-8", env=entorno,
+    )  # fmt: skip
+    reloj = threading.Timer(plazo, proceso.kill)
+    reloj.start()
+
+    def preguntar(x):
+        try:
+            proceso.stdin.write(json.dumps(x) + "\n")
+            proceso.stdin.flush()
+            linea = proceso.stdout.readline()
+        except BrokenPipeError:
+            linea = ""
+        if not linea:
+            raise Alto("la estrategia se cortó (tiempo agotado o cierre inesperado)")
+        respuesta = json.loads(linea)
+        if isinstance(respuesta, dict) and "error" in respuesta:
+            raise Alto(f"error en la estrategia: {respuesta['error']}")
+        return respuesta
+
+    try:
+        preguntar({"codigo": codigo, "parametros": parametros})
+        return [preguntar(v) for v in velas]
+    finally:
+        reloj.cancel()
+        proceso.kill()
+        proceso.communicate()
+
+
+def leer_costes(mercado):
+    c = leer(f"costes/{mercado}.json")
+    for campo in ("spread_pct", "comision_pct", "deslizamiento_pct", "swap_anual_pct"):
+        v = c.get(campo)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < math.inf:
+            raise Alto(f"costes: «{campo}» debe ser un número ≥ 0")
+    if c["spread_pct"] == 0 or c["deslizamiento_pct"] == 0:
+        raise Alto("costes: ni el spread ni el deslizamiento pueden ser cero")
+    return c
+
+
+def por_anio(velas):
+    dias = (datetime.fromisoformat(velas[-1][0]) - datetime.fromisoformat(velas[0][0])).total_seconds() / 86400
+    return (len(velas) - 1) / (dias / 365.25)
+
+
+def evaluar(velas, pos, costes, desde=0, multiplicador=1, retraso=0):
+    """La decisión al cierre de una vela se ejecuta en la apertura de la siguiente."""
+    pos = [0.0] * retraso + pos[: len(pos) - retraso]
+    ppa = por_anio(velas)
+    por_cambio = multiplicador * (costes["spread_pct"] / 2 + costes["comision_pct"] + costes["deslizamiento_pct"]) / 100
+    por_vela = multiplicador * costes["swap_anual_pct"] / 100 / ppa
+    previa, operaciones, dentro, retornos = 0.0, 0, 0, []
+    for i in range(desde, len(velas) - 1):
+        entrada = velas[i + 1][1]
+        salida = velas[i + 2][1] if i + 2 < len(velas) else velas[i + 1][4]
+        p = pos[i]
+        retornos.append(p * (salida / entrada - 1) - abs(p - previa) * por_cambio - abs(p) * por_vela)
+        operaciones += p != 0 and (previa == 0 or (p > 0) != (previa > 0))
+        dentro += p != 0
+        previa = p
+    capital = maximo = 1.0
+    caida = 0.0
+    for r in retornos:
+        capital *= max(0.0, 1 + r)
+        maximo = max(maximo, capital)
+        caida = max(caida, 1 - capital / maximo)
+    media, desv = statistics.fmean(retornos), statistics.pstdev(retornos)
+    momento = lambda k: statistics.fmean(((r - media) / desv) ** k for r in retornos) if desv else 0.0
+    return {
+        "desde": velas[desde][0],
+        "hasta": velas[-1][0],
+        "velas": len(retornos),
+        "operaciones": operaciones,
+        "sharpe": media / desv * math.sqrt(ppa) if desv else 0.0,
+        "retorno_total_pct": (capital - 1) * 100,
+        "comprar_y_mantener_pct": (velas[-1][4] / velas[min(desde + 1, len(velas) - 1)][1] - 1) * 100,
+        "caida_max_pct": caida * 100,
+        "tiempo_en_mercado_pct": dentro / len(retornos) * 100,
+        "asimetria": momento(3),
+        "curtosis": momento(4),
+        "velas_por_anio": ppa,
+    }
+
+
+def cargar(sid):
+    receta = validar_receta(leer(f"recetas/{sid}.json"))
+    ruta = RAIZ / f"estrategias/{sid}.py"
+    if not ruta.exists():
+        raise Alto(f"falta estrategias/{sid}.py")
+    return receta, ruta.read_text("utf-8")
+
+
+def visibles(mercado):
+    ruta = RAIZ / f"datos/visibles/{mercado}.csv"
+    if not ruta.exists():
+        raise Alto(f"no hay datos de {mercado}; falta bloquearlos")
+    return leer_velas(ruta.read_text("utf-8"))[0]
+
+
+def veredicto(pasa, sid, ruta):
+    print(f"{sid}: {'PASA' if pasa else 'NO PASA'}. Cifras en {ruta}")
+
+
+# ---------------------------------------------------------------- órdenes de los agentes
+
+
+def validar(sid):
+    """Carga el código y lo pasa por 600 velas inventadas. No dice nada sobre si gana dinero."""
+    receta, codigo = cargar(sid)
+    velas, precio = [], 100.0
+    for i in range(600):
+        cierre = precio * (1 + 0.01 * math.sin(i * 0.7) * math.cos(i * 0.13))
+        t = (datetime(2020, 1, 1) + timedelta(hours=i)).isoformat()
+        velas.append([t, precio, max(precio, cierre) * 1.001, min(precio, cierre) * 0.999, cierre, 1.0])
+        precio = cierre
+    posiciones(codigo, receta["parametros"], velas, plazo=60)
+    print(f"{sid}: el código carga y responde a todas las velas")
+
+
+def fallos_de_pruebas(sid):
+    receta, codigo = cargar(sid)
+    casos = leer(f"pruebas/{sid}.json").get("casos") or []
+    if len(casos) < 3:
+        raise Alto("hacen falta al menos 3 casos de prueba")
+    fallos = []
+    for caso in casos:
+        velas = [
+            [(datetime(2020, 1, 1) + timedelta(hours=i)).isoformat(), *(v if isinstance(v, list) else [v] * 4), 1.0]
+            for i, v in enumerate(caso["velas"])
+        ]
+        try:
+            salida = posiciones(codigo, {**receta["parametros"], **caso.get("parametros", {})}, velas, plazo=60)
+        except Alto as e:
+            fallos.append(f"{caso['nombre']}: {e}")
+            continue
+        for i, esperada in caso["esperado"].items():
+            if abs(salida[int(i)] - esperada) > 1e-9:
+                fallos.append(f"{caso['nombre']}: en la vela {i} se esperaba {esperada} y salió {salida[int(i)]}")
+    return fallos
+
+
+def pruebas(sid):
+    fallos = fallos_de_pruebas(sid)
+    print("\n".join([f"{sid}: {'FALLA' if fallos else 'todas las pruebas en verde'}", *fallos]))
+    return 1 if fallos else 0
+
+
+def backtest(sid):
+    if congelada(sid):
+        raise Alto(f"{sid} ya tiene su backtest. Cualquier cambio es una estrategia nueva, con otro ID")
+    receta, codigo = cargar(sid)
+    mercado = receta["mercado"]
+    exigir_revision(sid, mercado, "datos", "costes", "idea", "receta", "pruebas", "codigo")
+    if fallos_de_pruebas(sid):
+        raise Alto("las pruebas no están en verde")
+    velas, reglas = visibles(mercado), leer("reglas.json")["backtest"]
+    m = evaluar(velas, posiciones(codigo, receta["parametros"], velas), leer_costes(mercado))
+    pasa = (
+        m["operaciones"] >= reglas["operaciones_min"]
+        and m["sharpe"] >= reglas["sharpe_min"]
+        and m["caida_max_pct"] <= reglas["caida_max_pct"]
+    )
+    anotar("backtest", id=sid, mercado=mercado, sharpe=m["sharpe"], pasa=pasa)
+    guardar(f"resultados/{sid}/backtest.json", {"id": sid, "pasa": pasa, "reglas": reglas, "metricas": m})
+    veredicto(pasa, sid, f"resultados/{sid}/backtest.json")
+
+
+def deflactar(sid):
+    """Deflated Sharpe Ratio (Bailey y López de Prado, 2014): descuenta la suerte de probar mucho."""
+    m = leer(f"resultados/{sid}/backtest.json")["metricas"]
+    sharpes = [r["sharpe"] for r in registro("backtest")]
+    n, t, ppa = len(sharpes), m["velas"], m["velas_por_anio"]
+    normal, sr = statistics.NormalDist(), m["sharpe"] / math.sqrt(ppa)
+    varianza = max(statistics.variance(sharpes) / ppa if n > 1 else 0.0, 1 / (t - 1))
+    suerte = 0.0
+    if n > 1:
+        g = 0.5772156649015329
+        suerte = math.sqrt(varianza) * ((1 - g) * normal.inv_cdf(1 - 1 / n) + g * normal.inv_cdf(1 - 1 / (n * math.e)))
+    ajuste = max(1e-12, 1 - m["asimetria"] * sr + (m["curtosis"] - 1) / 4 * sr**2)
+    prob = normal.cdf((sr - suerte) * math.sqrt(t - 1) / math.sqrt(ajuste))
+    minimo = leer("reglas.json")["deflactado"]["probabilidad_min"]
+    guardar(
+        f"resultados/{sid}/deflactado.json",
+        {
+            "id": sid,
+            "pasa": prob >= minimo,
+            "intentos_contados": n,
+            "sharpe_esperable_por_suerte": suerte * math.sqrt(ppa),
+            "probabilidad_de_que_sea_real": prob,
+            "minimo": minimo,
+        },
+    )
+    veredicto(prob >= minimo, sid, f"resultados/{sid}/deflactado.json")
+
+
+def estres(sid):
+    leer(f"resultados/{sid}/backtest.json")
+    receta, codigo = cargar(sid)
+    velas, costes, p = visibles(receta["mercado"]), leer_costes(receta["mercado"]), receta["parametros"]
+    base = posiciones(codigo, p, velas)
+    golpes = {
+        "costes al doble": evaluar(velas, base, costes, multiplicador=2),
+        "una vela tarde": evaluar(velas, base, costes, retraso=1),
+    }
+    imprescindibles = all(g["retorno_total_pct"] > 0 for g in golpes.values())
+    variantes = 0
+    ganadoras = 0
+    for nombre, valor in p.items():
+        if isinstance(valor, (bool, str)):
+            continue
+        for factor in (0.8, 1.2):
+            nuevo = round(valor * factor) if isinstance(valor, int) else valor * factor
+            if nuevo == valor:
+                continue
+            variantes += 1
+            try:
+                m = evaluar(velas, posiciones(codigo, {**p, nombre: nuevo}, velas), costes)
+            except Alto:
+                continue
+            ganadoras += m["retorno_total_pct"] > 0
+    pct = 100 * ganadoras / variantes if variantes else 100.0
+    minimo = leer("reglas.json")["estres"]["variantes_rentables_min_pct"]
+    pasa = imprescindibles and pct >= minimo
+    guardar(
+        f"resultados/{sid}/estres.json",
+        {
+            "id": sid,
+            "pasa": pasa,
+            "golpes": golpes,
+            # A propósito no se dice cuál fue mejor: sería una optimización encubierta.
+            "vecinos_probados": variantes,
+            "vecinos_rentables_pct": pct,
+            "minimo_pct": minimo,
+        },
+    )
+    veredicto(pasa, sid, f"resultados/{sid}/estres.json")
+
+
+def examen(sid):
+    if (RAIZ / f"examenes/{sid}.json").exists() or any(r["id"] == sid for r in registro("examen")):
+        raise Alto(f"{sid} ya gastó su único examen")
+    receta, codigo = cargar(sid)
+    mercado, reglas = receta["mercado"], leer("reglas.json")
+    previos = [leer(f"resultados/{sid}/{n}.json") for n in ("backtest", "deflactado", "estres")]
+    if not all(r["pasa"] for r in previos):
+        raise Alto(f"{sid} no ha superado backtest, deflactado y estrés: no merece abrir el candado")
+    exigir_revision(sid, mercado, "datos", "costes", "idea", "receta", "pruebas", "codigo", "resultados")
+    abiertos = sum(r["mercado"] == mercado for r in registro("examen"))
+    if abiertos >= reglas["examenes_max_por_mercado"]:
+        raise Alto(f"los datos bloqueados de {mercado} ya se usaron {abiertos} veces: hacen falta datos nuevos")
+    anotar("examen", id=sid, mercado=mercado)  # se anota antes: si algo falla, el examen cuenta igual
+    antes = visibles(mercado)
+    ocultas = leer_velas(descifrar((RAIZ / f"datos/bloqueados/{mercado}.bin").read_bytes()).decode())[0]
+    try:
+        pos = posiciones(codigo, receta["parametros"], antes + ocultas)
+    except Alto:
+        raise Alto("la estrategia falló con los datos bloqueados (sin detalles, para no filtrarlos)") from None
+    m = evaluar(antes + ocultas, pos, leer_costes(mercado), desde=len(antes))
+    r, previo = reglas["examen"], previos[0]["metricas"]["sharpe"]
+    pasa = (
+        m["sharpe"] >= max(r["sharpe_min"], previo * r["sharpe_min_vs_backtest_pct"] / 100)
+        and m["caida_max_pct"] <= r["caida_max_pct"]
+        and m["operaciones"] > 0
+    )
+    guardar(
+        f"examenes/{sid}.json",
+        {"id": sid, "pasa": pasa, "examen_numero": abiertos + 1, "reglas": r, "metricas": m},
+    )
+    veredicto(pasa, sid, f"examenes/{sid}.json")
+
+
+def etapa(sid):
+    try:
+        mercado = leer(f"recetas/{sid}.json")["mercado"]
+    except Alto:
+        mercado = None
+    partes = []
+    for fase in FASES:
+        clave = mercado if fase in POR_MERCADO else sid
+        if clave and huella(fase, clave):
+            partes.append(f"{fase}={revisada(fase, clave)}")
+    for nombre, ruta in (
+        *((n, f"resultados/{sid}/{n}.json") for n in ("backtest", "deflactado", "estres")),
+        ("examen", f"examenes/{sid}.json"),
+    ):
+        if (RAIZ / ruta).exists():
+            partes.append(f"[{nombre}: {'PASA' if leer(ruta)['pasa'] else 'NO PASA'}]")
+    if any(r["id"] == sid for r in registro("demo")):
+        partes.append("[EN DEMO]")
+    return " ".join(partes)
+
+
+def estado():
+    for ficha in sorted((RAIZ / "datos/fichas").glob("*.json")):
+        m = ficha.stem
+        costes = revisada("costes", m) if huella("costes", m) else "faltan"
+        print(f"{m}: datos={revisada('datos', m)} costes={costes}")
+    crudos = sorted(p.stem for p in (RAIZ / "datos/crudos").glob("*.csv"))
+    if crudos:
+        print("Sin bloquear todavía:", ", ".join(crudos))
+    for idea in sorted((RAIZ / "ideas").glob("S-*.md")):
+        titulo = idea.read_text("utf-8").strip().split("\n", 1)[0].lstrip("# ")
+        print(f"{idea.stem} «{titulo}»\n    {etapa(idea.stem)}")
+
+
+# ---------------------------------------------------------------- MetaTrader 5
+
+
+def solo_demo():
+    """Devuelve (carpeta del programa, carpeta de datos) o se niega. Solo lee la cuenta."""
+    cfg = leer("mt5.json")
+    try:
+        import MetaTrader5 as mt5
+    except ImportError:
+        raise Alto("falta el paquete MetaTrader5 de Python (solo existe para Windows)") from None
+    try:
+        if not mt5.initialize(cfg["terminal"]):
+            raise Alto("no se pudo conectar con el terminal de demo")
+        cuenta, terminal = mt5.account_info(), mt5.terminal_info()
+        if cuenta is None or terminal is None:
+            raise Alto("el terminal no tiene ninguna cuenta conectada")
+        if cuenta.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
+            raise Alto("ESA CUENTA NO ES DEMO. No se toca")
+        if cuenta.login != cfg["cuenta_demo"]:
+            raise Alto("la cuenta conectada no es la demo que apuntaste en mt5.json")
+        if Path(terminal.path).resolve() != Path(cfg["terminal"]).resolve().parent:
+            raise Alto("ha respondido otro terminal distinto del de mt5.json")
+        return Path(terminal.path), Path(terminal.data_path)
+    finally:
+        mt5.shutdown()
+
+
+def mt5_comprobar():
+    solo_demo()
+    print("El terminal de mt5.json está en una cuenta demo")
+
+
+def candado_puesto(ea):
+    plantilla = (CODIGO / "plantillas/ea.mq5").read_text("utf-8")
+    bloque = plantilla[plantilla.index("//--- CANDADO") : plantilla.index("//--- FIN CANDADO")]
+    limpio = lambda s: re.sub(r"\s+", " ", s)
+    resto = limpio(ea).replace(limpio(bloque), "", 1)
+    return (
+        limpio(bloque) in limpio(ea)
+        and "PermitirDineroReal" not in resto
+        and len(re.findall(r"\bint OnInit\(\) ?\{ ?if ?\(!CandadoDemo\(\)\) return ?\(?INIT_FAILED\)?;", resto)) == 1
+    )
+
+
+def mt5_instalar(sid):
+    if not leer(f"examenes/{sid}.json")["pasa"]:
+        raise Alto(f"{sid} suspendió el examen")
+    exigir_revision(sid, leer(f"recetas/{sid}.json")["mercado"], "examen", "mt5")
+    fuente = RAIZ / f"mt5/{sid}.mq5"
+    if not candado_puesto(fuente.read_text("utf-8")):
+        raise Alto("al EA le falta el candado de plantillas/ea.mq5, o está modificado")
+    programa, datos = solo_demo()
+    destino = datos / "MQL5/Experts/Laboratorio" / fuente.name
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    compilado, bitacora = destino.with_suffix(".ex5"), destino.with_suffix(".log")
+    for viejo in (compilado, bitacora):
+        viejo.unlink(missing_ok=True)
+    shutil.copyfile(fuente, destino)
+    # El código de salida de MetaEditor no es fiable: mandan la bitácora (UTF-16) y el .ex5.
+    subprocess.run([programa / "MetaEditor64.exe", f"/compile:{destino}", f"/log:{bitacora}"], timeout=300)
+    texto = bitacora.read_bytes().decode("utf-16", "replace") if bitacora.exists() else ""
+    if not re.search(r"Result:? *0 error", texto) or not compilado.exists():
+        raise Alto("no compila:\n" + (texto[-3000:] or "MetaEditor no dejó bitácora"))
+    anotar("demo", id=sid)
+    print(f"{sid}: compilado en el terminal demo (Experts/Laboratorio). Falta que la persona lo ponga en un gráfico")
+
+
+# ---------------------------------------------------------------- órdenes de la persona
+
+
+def expediente(sid):
+    print(f"{sid}\n{etapa(sid)}\n")
+    for ruta in (f"recetas/{sid}.json", *FASES["resultados"], f"examenes/{sid}.json"):
+        ruta = ruta.format(sid)
+        if (RAIZ / ruta).exists():
+            print(f"== {ruta}\n{(RAIZ / ruta).read_text('utf-8')}")
+    print(f"Estrategias probadas en total: {len(registro('backtest'))}. Exámenes abiertos: {len(registro('examen'))}")
+    demo = [r for r in registro("demo") if r["id"] == sid]
+    if demo:
+        dias = (datetime.now(timezone.utc) - datetime.fromisoformat(demo[0]["cuando"])).days
+        print(f"Instalada en demo hace {dias} días. Pasarla a dinero real es decisión tuya y se hace a mano (README)")
+    else:
+        print("Todavía no está en demo")
+
+
+def recuperar(mercado):
+    destino = RAIZ / f"{mercado}.original.csv"
+    destino.write_bytes(descifrar((RAIZ / f"datos/bloqueados/{mercado}.original").read_bytes()))
+    print(f"Archivo original completo en {destino}. Sácalo de aquí: contiene los datos del examen")
+
+
+CON_ID = {
+    "validar": validar, "pruebas": pruebas, "backtest": backtest, "deflactar": deflactar,
+    "estres": estres, "examen": examen, "mt5-instalar": mt5_instalar, "expediente": expediente,
+}  # fmt: skip
+CON_MERCADO = {"bloquear": bloquear, "recuperar": recuperar}
+SIN_NADA = {"estado": estado, "mt5-comprobar": mt5_comprobar}
+
+
+def main(args):
+    for flujo in (sys.stdout, sys.stderr):
+        flujo.reconfigure(encoding="utf-8")
+    orden, resto = (args[0] if args else ""), args[1:]
+    try:
+        if orden in SIN_NADA and not resto:
+            return SIN_NADA[orden]() or 0
+        if orden in CON_ID and len(resto) == 1 and ID.fullmatch(resto[0]):
+            return CON_ID[orden](resto[0]) or 0
+        if orden in CON_MERCADO and len(resto) == 1 and MERCADO.fullmatch(resto[0]):
+            return CON_MERCADO[orden](resto[0]) or 0
+    except Alto as e:
+        print(f"ALTO: {e}", file=sys.stderr)
+        return 1
+    print("Uso: lab.py", " | ".join([*SIN_NADA, *(f"{o} S-001" for o in CON_ID), *(f"{o} EURUSD_H1" for o in CON_MERCADO)]))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

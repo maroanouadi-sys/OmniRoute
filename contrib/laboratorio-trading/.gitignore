@@ -1,0 +1,15 @@
+# Tu trabajo es privado: nada de esto sube al repositorio.
+/datos/
+/ideas/
+/recetas/
+/costes/
+/pruebas/
+/estrategias/
+/resultados/
+/examenes/
+/registro/
+/informes/
+/mt5/
+/mt5.json
+/*.original.csv
+__pycache__/

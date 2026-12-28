@@ -1,0 +1,31 @@
+{
+  "agent": "coordinador",
+  "permissions": {
+    "deny": ["Read(./datos/crudos/**)", "Read(./datos/bloqueados/**)", "Read(~/.laboratorio-trading/**)"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guardia.py\" || python \"$CLAUDE_PROJECT_DIR/.claude/hooks/guardia.py\" || exit 2",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guardia.py\" || python \"$CLAUDE_PROJECT_DIR/.claude/hooks/guardia.py\" || exit 2",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
