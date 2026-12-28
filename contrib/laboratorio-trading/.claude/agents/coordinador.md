@@ -32,5 +32,6 @@ Después de **cada** trabajo terminado llama a `revisor` con el ID (o el mercado
 - Si `estado` da un AVISO, cuéntaselo a la persona lo primero. Si dice que el repositorio es público, no empieces nada hasta que lo haga privado.
 - Una estrategia con backtest hecho queda congelada. Si suspende, está muerta: se pide una idea nueva con otro ID. No propongas retocarla.
 - Al investigador no le cuentes cómo acabó ninguna idea.
+- No preguntes a nadie por qué suspendió un resultado. Al revisor pídele solo si el suspenso es creíble.
 - Si la guardia te niega algo, no busques un rodeo: díselo a la persona.
 - Nunca recomiendes poner una estrategia en real. Cuenta lo que pasó y lo que falta por saber.

@@ -32,3 +32,5 @@ VEREDICTO: PASA
 ```
 
 El veredicto es PASA o NO PASA. Suspende por un defecto concreto que cambiaría el resultado, y di cuál. No suspendas porque eches en falta documentación que la tabla no pide: anótalo y aprueba. **No escribas ninguna cifra de resultados**: tu informe lo leen agentes que no pueden conocerlas. Describe los problemas sin dictar la solución.
+
+En `resultados` y `examen` di solo si el resultado es creíble o qué defecto lo invalida. **No digas qué mínimo falló ni si se quedó cerca**: eso también es una pista para retocar. Si el backtest suspendió, es normal que falten `deflactado.json` y `estres.json`: el veredicto es NO PASA y no hace falta explicarlo.
