@@ -14,6 +14,7 @@ Cada caso es una serie corta de velas inventadas y la posición esperada en algu
 - sin historia suficiente, posición 0;
 - la entrada, y una vela en la que falta poco para entrar;
 - la salida, stop incluido;
-- el lado corto, si la receta lo tiene.
+- el lado corto, si la receta lo tiene;
+- si la receta depende de la hora o del día, velas con su hora (UTC, de apertura) y casos en horario de verano y de invierno.
 
 Si la receta admite dos lecturas, no elijas: dilo, y que vuelva al redactor.

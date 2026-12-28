@@ -434,6 +434,27 @@ def validar(sid):
     print(f"{sid}: el código carga y responde a todas las velas")
 
 
+def velas_de_prueba(caso):
+    """Cada vela es un precio o [apertura, máximo, mínimo, cierre], con su hora UTC de apertura delante si hace falta."""
+    velas, hora = [], datetime(2020, 1, 1)
+    for i, v in enumerate(caso["velas"]):
+        try:
+            v = list(v) if isinstance(v, list) else [v]
+            if isinstance(v[0], str):
+                hora = datetime.fromisoformat(v.pop(0))
+                if hora.tzinfo:
+                    hora = hora.astimezone(timezone.utc).replace(tzinfo=None)
+                if velas and hora.isoformat() <= velas[-1][0]:
+                    raise ValueError("su hora no es posterior a la de la vela anterior")
+            if len(v) not in (1, 4):
+                raise ValueError("lleva un precio o cuatro: apertura, máximo, mínimo y cierre")
+            velas.append([hora.isoformat(), *map(float, v if len(v) == 4 else v * 4), 1.0])
+        except (ValueError, TypeError, IndexError) as e:
+            raise Alto(f"{caso['nombre']}: vela {i}: {e}") from None
+        hora += timedelta(hours=1)
+    return velas
+
+
 def fallos_de_pruebas(sid):
     receta, codigo = cargar(sid)
     casos = leer(f"pruebas/{sid}.json").get("casos") or []
@@ -441,18 +462,19 @@ def fallos_de_pruebas(sid):
         raise Alto("hacen falta al menos 3 casos de prueba")
     fallos = []
     for caso in casos:
-        velas = [
-            [(datetime(2020, 1, 1) + timedelta(hours=i)).isoformat(), *(v if isinstance(v, list) else [v] * 4), 1.0]
-            for i, v in enumerate(caso["velas"])
-        ]
+        velas = velas_de_prueba(caso)
         try:
             salida = posiciones(codigo, {**receta["parametros"], **caso.get("parametros", {})}, velas, plazo=60)
         except Alto as e:
             fallos.append(f"{caso['nombre']}: {e}")
             continue
         for i, esperada in caso["esperado"].items():
+            if not i.isdigit() or int(i) >= len(salida):
+                raise Alto(f"{caso['nombre']}: vela {i}: no existe en este caso")
             if abs(salida[int(i)] - esperada) > 1e-9:
-                fallos.append(f"{caso['nombre']}: en la vela {i} se esperaba {esperada} y salió {salida[int(i)]}")
+                fallos.append(
+                    f"{caso['nombre']}: en la vela {i} ({velas[int(i)][0]}) se esperaba {esperada} y salió {salida[int(i)]}"
+                )
     return fallos
 
 

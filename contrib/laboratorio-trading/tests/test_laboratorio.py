@@ -444,6 +444,31 @@ class Motor(Base):
         self.assertIn(": PASA", self.lab("examen", "S-002")[1])
         self.assertIn("hacen falta datos nuevos", self.lab("examen", "S-003")[1])
 
+    def test_las_pruebas_pueden_fijar_la_hora_de_cada_vela(self):
+        self.preparar()
+        self.escribir("estrategias/S-001.py", "def decidir(h, p, m):\n    return 1 if h.tiempo[-1][8:13] == '09T15' else 0\n")
+        velas = [["2024-01-08T14:00:00", 10], 10, ["2024-01-09T14:00", 10], [10, 11, 9, 10], ["2024-01-10T15:00:00Z", 10, 11, 9, 10]]
+        caso = {"nombre": "solo el día 9 a las 15", "velas": velas, "esperado": {"0": 0, "1": 0, "2": 0, "3": 1, "4": 0}}
+        self.escribir("pruebas/S-001.json", {"casos": [caso] * 3})
+        codigo, salida = self.lab("pruebas", "S-001")
+        self.assertEqual(codigo, 0, salida)
+        self.escribir("pruebas/S-001.json", {"casos": [{**caso, "esperado": {"3": 0}}] * 3})
+        self.assertIn("en la vela 3 (2024-01-09T15:00:00)", self.lab("pruebas", "S-001")[1])
+        for malas in ([["2024-01-09T14:00", 10], ["2024-01-08T14:00", 10]], [["ayer", 10]], [["2024-01-09T14:00"]], [[10, 11]]):
+            self.escribir("pruebas/S-001.json", {"casos": [{**caso, "velas": malas, "esperado": {}}] * 3})
+            codigo, salida = self.lab("pruebas", "S-001")
+            self.assertEqual(codigo, 1, malas)
+            self.assertIn("solo el día 9 a las 15: vela", salida)
+            self.assertNotIn("Traceback", salida)
+
+    def test_la_plantilla_de_pruebas_vale_para_la_plantilla_de_estrategia(self):
+        self.preparar()
+        self.escribir("recetas/S-001.json", receta("S-001", parametros={"rapida": 20, "lenta": 200}))
+        for carpeta, tipo in (("estrategias", "estrategia.py"), ("pruebas", "pruebas.json")):
+            self.escribir(f"{carpeta}/S-001.{tipo.split('.')[1]}", (self.dir / "plantillas" / tipo).read_text("utf-8"))
+        codigo, salida = self.lab("pruebas", "S-001")
+        self.assertEqual(codigo, 0, salida)
+
     def test_pruebas_en_rojo_impiden_el_backtest(self):
         self.preparar(codigo=CODIGO.replace("else -1", "else 1"))
         self.assertEqual(self.lab("pruebas", "S-001")[0], 1)
