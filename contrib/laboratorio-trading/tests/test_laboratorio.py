@@ -29,6 +29,17 @@ PRUEBAS = {
 COSTES = {"mercado": MERCADO, "spread_pct": 0.01, "comision_pct": 0.0, "deslizamiento_pct": 0.01, "swap_anual_pct": 1.0}
 
 
+# Propias de las pruebas: así puedes cambiar reglas.json sin romperlas.
+REGLAS = {
+    "porcentaje_bloqueado": 30,
+    "backtest": {"operaciones_min": 100, "sharpe_min": 1.0, "caida_max_pct": 15},
+    "deflactado": {"probabilidad_min": 0.95},
+    "estres": {"variantes_rentables_min_pct": 70},
+    "examen": {"operaciones_min": 20, "sharpe_min": 0.8, "sharpe_min_vs_backtest_pct": 60, "caida_max_pct": 15},
+    "examenes_max_por_mercado": 2,
+}
+
+
 def receta(sid, **cambios):
     base = {
         "id": sid, "mercado": MERCADO, "hipotesis": "inercia", "entrada": "x", "salida": "y",
@@ -58,6 +69,7 @@ class Base(unittest.TestCase):
         self.dir = self.tmp / "lab"
         shutil.copytree(ORIGEN, self.dir, ignore=lambda d, n: FALTA & set(n) if Path(d) == ORIGEN else [])
         self.env = {**os.environ, "LAB_LLAVE": str(self.tmp / "llave")}
+        self.escribir("reglas.json", REGLAS)
 
     def escribir(self, ruta, datos):
         destino = self.dir / ruta
@@ -354,6 +366,37 @@ class Motor(Base):
         cinco = self.json("resultados/S-001/deflactado.json")
         self.assertEqual((uno["intentos_contados"], cinco["intentos_contados"]), (1, 5))
         self.assertLess(cinco["probabilidad_de_que_sea_real"], uno["probabilidad_de_que_sea_real"])
+
+    def test_reglas_json_tiene_todos_los_listones(self):
+        forma = lambda r: {k: set(v) if isinstance(v, dict) else None for k, v in r.items()}
+        self.assertEqual(forma(json.loads((ORIGEN / "reglas.json").read_text("utf-8"))), forma(REGLAS))
+
+    def con_listones(self, fase, **valores):
+        self.escribir("reglas.json", {**REGLAS, fase: {**REGLAS[fase], **valores}})
+
+    def test_cada_liston_del_backtest_suspende_por_si_solo(self):
+        self.preparar()
+        for liston in ({"operaciones_min": 9999}, {"sharpe_min": 99}, {"caida_max_pct": 0.01}):
+            self.con_listones("backtest", **liston)
+            self.assertIn("NO PASA", self.lab("backtest", "S-001")[1], liston)
+            shutil.rmtree(self.dir / "resultados")
+        self.con_listones("backtest")
+        self.assertIn(": PASA", self.lab("backtest", "S-001")[1])
+
+    def test_cada_liston_del_examen_suspende_por_si_solo(self):
+        self.hasta_examen()
+        for liston in ({"operaciones_min": 9999}, {"sharpe_min": 99}, {"sharpe_min_vs_backtest_pct": 999}, {"caida_max_pct": 0.01}):
+            self.con_listones("examen", **liston)
+            self.assertIn("NO PASA", self.lab("examen", "S-001")[1], liston)
+            (self.dir / "examenes/S-001.json").unlink()
+            (self.dir / "registro/intentos.jsonl").unlink()
+
+    def test_los_datos_bloqueados_de_un_mercado_se_gastan(self):
+        for sid in ("S-001", "S-002", "S-003"):
+            self.hasta_examen(sid)
+        self.assertIn(": PASA", self.lab("examen", "S-001")[1])
+        self.assertIn(": PASA", self.lab("examen", "S-002")[1])
+        self.assertIn("hacen falta datos nuevos", self.lab("examen", "S-003")[1])
 
     def test_pruebas_en_rojo_impiden_el_backtest(self):
         self.preparar(codigo=CODIGO.replace("else -1", "else 1"))

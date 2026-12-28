@@ -1,8 +1,8 @@
 {
   "porcentaje_bloqueado": 30,
-  "backtest": { "operaciones_min": 100, "sharpe_min": 0.8, "caida_max_pct": 25 },
-  "deflactado": { "probabilidad_min": 0.95 },
-  "estres": { "variantes_rentables_min_pct": 70 },
-  "examen": { "sharpe_min": 0.5, "sharpe_min_vs_backtest_pct": 50, "caida_max_pct": 25 },
-  "examenes_max_por_mercado": 5
+  "backtest": { "operaciones_min": 200, "sharpe_min": 1.0, "caida_max_pct": 15 },
+  "deflactado": { "probabilidad_min": 0.99 },
+  "estres": { "variantes_rentables_min_pct": 85 },
+  "examen": { "operaciones_min": 30, "sharpe_min": 0.8, "sharpe_min_vs_backtest_pct": 60, "caida_max_pct": 15 },
+  "examenes_max_por_mercado": 3
 }

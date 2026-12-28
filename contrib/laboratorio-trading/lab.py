@@ -531,7 +531,7 @@ def examen(sid):
     pasa = (
         m["sharpe"] >= max(r["sharpe_min"], previo * r["sharpe_min_vs_backtest_pct"] / 100)
         and m["caida_max_pct"] <= r["caida_max_pct"]
-        and m["operaciones"] > 0
+        and m["operaciones"] >= r["operaciones_min"]
     )
     guardar(
         f"examenes/{sid}.json",
