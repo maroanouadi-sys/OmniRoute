@@ -735,6 +735,7 @@ def guardar_en_github():
         time.sleep(espera)
         if git("push", "-u", "origin", f"HEAD:refs/heads/{rama()}").returncode == 0:
             return ""
+        traer_de_github()  # quizá otra conversación ha subido algo antes
     return "hay trabajo que todavía no está guardado en GitHub"
 
 

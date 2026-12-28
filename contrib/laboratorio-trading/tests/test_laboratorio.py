@@ -563,6 +563,18 @@ class GitHub(Base):
         self.assertEqual(self.guardia_cruda("Stop") + self.guardia_cruda("SessionStart"), "")
         self.assertNotIn("github", self.lab("estado")[1])
 
+    def test_dos_conversaciones_sobre_main_no_se_pisan(self):
+        self.conversacion("a")
+        una = self.dir
+        self.conversacion("b")
+        for i, carpeta in enumerate((una, self.dir), 1):
+            self.dir = carpeta
+            self.git("checkout", "-q", "main")
+            self.escribir(f"ideas/S-00{i}.md", f"# Idea {i}")
+            self.assertEqual(self.guardia_cruda("Stop"), "")
+        self.conversacion("c")
+        self.assertTrue((self.dir / "ideas/S-001.md").exists() and (self.dir / "ideas/S-002.md").exists())
+
     def test_en_un_repositorio_publico_no_sube_nada(self):
         for respuesta, motivo in (("false", "PÚBLICO"), ("", "comprobar")):
             (self.tmp / "privado").write_text(respuesta)
