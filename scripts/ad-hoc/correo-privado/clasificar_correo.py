@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Clasifica tu correo en IMPORTANTE / NO IMPORTANTE sin que salga de tu ordenador.
+"""Clasifica tu correo en IMPORTANTE / NO IMPORTANTE.
 
 Garantías que aplica este código:
   - Buzón en solo lectura (EXAMINE + BODY.PEEK): no envía, borra ni marca nada.
-  - La IA es Ollama en 127.0.0.1. La dirección es fija y se rechazan sus modelos en la nube.
+  - Por defecto la IA es Ollama en 127.0.0.1: nada sale de este ordenador. La dirección es
+    fija y se rechazan sus modelos en la nube.
+  - Con --omniroute los correos SÍ llegan al proveedor de IA elegido. Se pide confirmación, se
+    recortan y enmascaran datos, y se desactivan el registro, la memoria y la caché de OmniRoute.
   - No escribe archivos: ni correos, ni contraseña, ni registros.
   - El correo es texto no fiable: la IA no tiene herramientas y solo puede devolver
     valores de una lista cerrada, así que un correo malicioso no puede darle órdenes.
@@ -23,13 +26,17 @@ import re
 import ssl
 import sys
 import unicodedata
+import urllib.error
+import urllib.parse
 import urllib.request
 import warnings
 
 OLLAMA = "http://127.0.0.1:11434"
+OMNIROUTE = "http://127.0.0.1:20128"
 MODELO = "gemma3:4b"
 MAX_BYTES = 200_000  # lo máximo que se descarga de cada correo
 MAX_TEXTO = 2_000  # lo máximo de cada correo que lee la IA
+MAX_TEXTO_FUERA = 600  # lo máximo que se envía con --omniroute
 ESPERA_IMAP = 30
 ESPERA_IA = 300
 
@@ -255,6 +262,102 @@ def descargar_modelo(modelo):
         return False
 
 
+# --- OmniRoute (los correos salen hacia el proveedor elegido) ----------------
+
+
+def ocultar(texto):
+    """Enmascara direcciones, enlaces y números largos antes de enviar el texto fuera."""
+    texto = re.sub(r"(https?://[^\s/?#]{1,253})[^\s]*", r"\1/...", texto)
+    texto = re.sub(r"[\w.+-]{1,64}@([\w-]{1,63}(?:\.[\w-]{1,63}){1,5})", r"***@\1", texto)
+    texto = re.sub(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b", "[IBAN]", texto)
+    return re.sub(r"\d(?:[ .-]?\d){3,30}", "[número]", texto)
+
+
+class OmniRoute:
+    def __init__(self, url, modelo, clave):
+        partes = urllib.parse.urlsplit(url)
+        propio = partes.hostname in ("127.0.0.1", "localhost", "::1")
+        if not partes.hostname or not (partes.scheme == "https" or (partes.scheme == "http" and propio)):
+            raise ErrorClaro("La dirección de OmniRoute debe ser https:// o estar en este ordenador.")
+        proveedor, barra, nombre = (modelo or "").partition("/")
+        if not (barra and proveedor and nombre) or proveedor in ("auto", "combo"):
+            raise ErrorClaro(
+                "Indica un modelo concreto: --modelo proveedor/modelo. No se admiten combos ni "
+                "'auto', porque podrían repartir tus correos entre varias empresas."
+            )
+        self.url = url.rstrip("/") + "/v1/chat/completions"
+        self.modelo = modelo
+        self.proveedor = None
+        self.cabeceras = {
+            "Content-Type": "application/json",
+            "x-omniroute-no-log": "true",
+            "x-omniroute-no-memory": "true",
+            "x-omniroute-no-cache": "true",
+        }
+        if clave:
+            self.cabeceras["Authorization"] = "Bearer " + clave
+
+    def _vigilar(self, cabeceras):
+        """Se detiene si OmniRoute ha cambiado de proveedor por su cuenta."""
+        proveedor = cabeceras.get("X-OmniRoute-Provider")
+        cambio = proveedor and self.proveedor and proveedor != self.proveedor
+        if cabeceras.get("X-OmniRoute-Emergency-Fallback") or cambio:
+            raise ErrorClaro(
+                "OmniRoute ha desviado la última petición a otro proveedor (suele ser por falta de "
+                "saldo), así que me detengo. Desactiva OMNIROUTE_EMERGENCY_FALLBACK en sus ajustes."
+            )
+        self.proveedor = self.proveedor or proveedor
+
+    def _preguntar(self, dato):
+        cuerpo = json.dumps({
+            "model": self.modelo,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": INSTRUCCIONES + ' Formato: {"categoria": "..."}'},
+                {"role": "user", "content": "Correo:\n" + json.dumps(dato, ensure_ascii=False)},
+            ],
+        }).encode("utf-8")
+        peticion = urllib.request.Request(self.url, data=cuerpo, headers=self.cabeceras)
+        try:
+            with _local.open(peticion, timeout=120) as respuesta:
+                self._vigilar(respuesta.headers)
+                texto = json.loads(respuesta.read())["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as error:
+            with error:
+                self._vigilar(error.headers)
+            raise
+        objetos = re.findall(r"\{[^{}]{1,200}\}", texto)
+        return json.loads(objetos[-1])["categoria"]
+
+    def comprobar(self):
+        """Prueba con un correo inventado antes de enviar ninguno real."""
+        try:
+            categoria = self._preguntar(
+                {"remitente": "Tienda", "asunto": "Rebajas", "texto": "Descuentos en toda la web."}
+            )
+            CATEGORIAS[categoria]
+        except urllib.error.HTTPError as error:
+            raise ErrorClaro(
+                f"OmniRoute ha respondido con el error {error.code}. Revisa la clave y el modelo. "
+                "No se ha enviado ningún correo."
+            ) from None
+        except OSError:
+            raise ErrorClaro("No he podido conectar con OmniRoute. ¿Está encendido?") from None
+        except (ValueError, KeyError, TypeError, IndexError):
+            raise ErrorClaro("Ese modelo no responde en el formato esperado. Prueba con otro.") from None
+
+    def clasificar(self, correo):
+        try:
+            categoria = self._preguntar({
+                "remitente": ocultar(correo["de"]),
+                "asunto": ocultar(correo["asunto"]),
+                "texto": ocultar(correo["texto"])[:MAX_TEXTO_FUERA],
+            })
+            return CATEGORIAS[categoria][0], categoria
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            return REVISAR, "otro"
+
+
 # --- Pantalla --------------------------------------------------------------
 
 
@@ -276,8 +379,11 @@ def mostrar(resultados):
     print("\nOjo: IMPORTANTE no significa auténtico. Si piden claves o pagos, no uses sus enlaces.")
 
 
-def revisar(servidor, usuario, contrasena, args):
-    comprobar_modelo(args.modelo)
+def revisar(servidor, usuario, contrasena, args, omni=None):
+    if omni:
+        omni.comprobar()
+    else:
+        comprobar_modelo(args.modelo)
     print("Leyendo el buzón (solo lectura)...")
     correos = leer_buzon(servidor, usuario, contrasena, args.cantidad, args.todos)
     if not correos:
@@ -287,10 +393,11 @@ def revisar(servidor, usuario, contrasena, args):
     try:
         for numero, correo in enumerate(correos, 1):
             print(f"\rClasificando {numero}/{len(correos)}...", end="", flush=True)
-            resultados.append((*clasificar(correo, args.modelo), correo["de"], correo["asunto"]))
+            resultado = omni.clasificar(correo) if omni else clasificar(correo, args.modelo)
+            resultados.append((*resultado, correo["de"], correo["asunto"]))
             correo.clear()
     finally:
-        if not descargar_modelo(args.modelo):
+        if not omni and not descargar_modelo(args.modelo):
             print("\nAviso: no he podido vaciar la memoria de Ollama. Ciérralo a mano.")
     print()
     mostrar(resultados)
@@ -304,12 +411,16 @@ def cantidad_valida(valor):
 
 
 def main():
-    analizador = argparse.ArgumentParser(description="Clasifica tu correo sin sacarlo de tu ordenador.")
+    analizador = argparse.ArgumentParser(description="Clasifica tu correo de forma privada.")
     analizador.add_argument("--cantidad", type=cantidad_valida, default=20, help="cuántos correos (20)")
     analizador.add_argument("--todos", action="store_true", help="incluye los ya leídos")
-    analizador.add_argument("--modelo", default=MODELO, help=f"modelo local de Ollama ({MODELO})")
+    analizador.add_argument("--modelo", help=f"modelo de Ollama ({MODELO}) o proveedor/modelo de OmniRoute")
+    analizador.add_argument("--omniroute", action="store_true", help="usa OmniRoute en vez de Ollama")
+    analizador.add_argument("--url-omniroute", default=OMNIROUTE, help=f"dirección ({OMNIROUTE})")
     analizador.add_argument("--servidor", help="servidor IMAP, si no se detecta solo")
     args = analizador.parse_args()
+    if not args.omniroute:
+        args.modelo = args.modelo or MODELO
 
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("Ábrelo en un terminal: no permito guardar el resultado en un archivo.", file=sys.stderr)
@@ -325,22 +436,37 @@ def main():
     warnings.simplefilter("error", getpass.GetPassWarning)  # nunca mostrar la contraseña al teclear
 
     codigo = 0
+    omni = None
     try:
+        if args.omniroute:
+            omni = OmniRoute(args.url_omniroute, args.modelo, None)  # valida antes de preguntar
+            print(
+                f"Con OmniRoute, remitente, asunto y parte del texto de tus correos se envían a "
+                f"'{limpiar(args.modelo.partition('/')[0], 60)}'.\nEsa empresa podría guardarlos según "
+                "sus condiciones; este programa no puede borrarlos allí."
+            )
+            if input("Escribe SI para aceptar: ").strip().lower() not in ("si", "sí"):
+                print("Cancelado. No se ha enviado nada.")
+                return 0
+            clave = getpass.getpass("Clave de OmniRoute (Intro si no usas): ").strip()
+            if not (clave.isascii() and clave.isprintable()):
+                raise ErrorClaro("La clave de OmniRoute contiene caracteres no válidos.")
+            omni = OmniRoute(args.url_omniroute, args.modelo, clave)
         usuario = input("Tu correo: ").strip()
         servidor = elegir_servidor(usuario, args.servidor)
         contrasena = getpass.getpass("Contraseña de aplicación (no se ve ni se guarda): ")
         if servidor == "imap.gmail.com":
             contrasena = contrasena.replace(" ", "").replace("\xa0", "")
         while True:
-            revisar(servidor, usuario, contrasena, args)
+            revisar(servidor, usuario, contrasena, args, omni)
             orden = input("\nIntro = volver a revisar · S = apagar y borrar: ").strip().lower()
             borrar_pantalla()
             if orden in ("s", "salir"):
                 break
-        print("Agente apagado. No se ha guardado nada.")
+        print("Agente apagado. Este programa no ha guardado nada.")
     except (KeyboardInterrupt, EOFError):
         borrar_pantalla()
-        print("Agente apagado. No se ha guardado nada.")
+        print("Agente apagado. Este programa no ha guardado nada.")
     except ErrorClaro as error:
         borrar_pantalla()
         print(f"Agente apagado: {error}")

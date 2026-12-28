@@ -31,13 +31,18 @@ class OllamaFalso(http.server.BaseHTTPRequestHandler):
     modelos = [{"name": cc.MODELO}]
     contenido = None
     peticiones = []
+    cabeceras = []
+    respuesta_extra = {}
+    estado = 200
 
     def log_message(self, *args):
         pass
 
     def _json(self, dato):
         cuerpo = json.dumps(dato).encode()
-        self.send_response(200)
+        self.send_response(self.estado)
+        for nombre, valor in self.respuesta_extra.items():
+            self.send_header(nombre, valor)
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()
         self.wfile.write(cuerpo)
@@ -48,6 +53,10 @@ class OllamaFalso(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         cuerpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.peticiones.append((self.path, cuerpo))
+        self.cabeceras.append(self.headers)
+        if self.path == "/v1/chat/completions":
+            texto = self.contenido or 'Claro:\n```json\n{"categoria": "banco_o_factura"}\n```'
+            return self._json({"choices": [{"message": {"content": texto}}]})
         if self.path != "/api/chat":
             return self._json({"done": True})
         oferta = "OFERTA" in cuerpo["messages"][1]["content"]
@@ -135,6 +144,9 @@ class Pruebas(unittest.TestCase):
         OllamaFalso.modelos = [{"name": cc.MODELO}]
         OllamaFalso.contenido = None
         OllamaFalso.peticiones.clear()
+        OllamaFalso.cabeceras.clear()
+        OllamaFalso.respuesta_extra = {}
+        OllamaFalso.estado = 200
         self.imap.ordenes.clear()
 
     def test_rechaza_certificado_no_fiable(self):
@@ -180,26 +192,75 @@ class Pruebas(unittest.TestCase):
             with self.assertRaises(cc.ErrorClaro):
                 cc.elegir_servidor(direccion)
 
-    def ejecutar(self, clave, casa):
+    def test_omniroute_exige_destino_concreto_y_seguro(self):
+        for modelo in (None, "", "auto", "auto/best", "combo/x", "mi-combo", "x/"):
+            with self.subTest(modelo), self.assertRaises(cc.ErrorClaro):
+                cc.OmniRoute(cc.OMNIROUTE, modelo, None)
+        for url in ("http://192.168.1.5:20128", "http://localhost.evil.example", "ftp://localhost", "x"):
+            with self.subTest(url), self.assertRaises(cc.ErrorClaro):
+                cc.OmniRoute(url, "p/m", None)
+        cc.OmniRoute("https://omni.example.com", "p/m", None)
+
+    def test_omniroute_oculta_datos_y_desactiva_registros(self):
+        omni = cc.OmniRoute(cc.OLLAMA, "prov/modelo", "clave1")
+        correo = {
+            "de": "Banco <aviso@banco.example>",
+            "asunto": "Código 482913",
+            "texto": "IBAN ES91 2100 0418 4502 0005 1332 tarjeta 4111-1111-1111-1111 "
+                     "https://banco.example/r?token=abc " + "x" * 2000,
+        }
+        self.assertEqual(omni.clasificar(correo), ("importante", "banco_o_factura"))
+        enviado = json.dumps(OllamaFalso.peticiones[-1][1], ensure_ascii=False)
+        for secreto in ("aviso@", "482913", "2100", "1332", "4111", "token", "x" * 601):
+            self.assertNotIn(secreto, enviado)
+        self.assertIn("***@banco.example", enviado)
+        cabeceras = OllamaFalso.cabeceras[-1]
+        for nombre in ("log", "memory", "cache"):
+            self.assertEqual(cabeceras[f"x-omniroute-no-{nombre}"], "true")
+        self.assertEqual(cabeceras["Authorization"], "Bearer clave1")
+
+    def test_omniroute_se_detiene_si_cambia_el_proveedor(self):
+        correo = {"de": "a", "asunto": "b", "texto": "c"}
+        omni = cc.OmniRoute(cc.OLLAMA, "prov/modelo", None)
+        OllamaFalso.respuesta_extra = {"X-OmniRoute-Provider": "prov"}
+        omni.comprobar()
+        for extra in ({"X-OmniRoute-Provider": "otro"},
+                      {"X-OmniRoute-Emergency-Fallback": "from=a/b; to=nvidia/c"}):
+            for estado in (200, 500):
+                OllamaFalso.respuesta_extra, OllamaFalso.estado = extra, estado
+                with self.subTest(extra, estado=estado), self.assertRaises(cc.ErrorClaro):
+                    omni.clasificar(correo)
+
+    def test_omniroute_errores(self):
+        omni = cc.OmniRoute(cc.OLLAMA, "prov/modelo", None)
+        OllamaFalso.contenido = "no sé"
+        self.assertEqual(omni.clasificar({"de": "a", "asunto": "b", "texto": "c"}), ("revisar", "otro"))
+        with self.assertRaises(cc.ErrorClaro):
+            omni.comprobar()
+        OllamaFalso.estado = 401
+        with self.assertRaisesRegex(cc.ErrorClaro, "401"):
+            omni.comprobar()
+
+    def ejecutar(self, clave, casa, opciones=(), previos=()):
         import pty
 
         lanzador = (
             "import sys; sys.dont_write_bytecode=True; sys.path.insert(0, sys.argv[1]);"
             "import clasificar_correo as cc; cc.OLLAMA=sys.argv[2];"
             "cc.imaplib.IMAP4_SSL.__init__.__defaults__=('', int(sys.argv[3]));"
-            "sys.argv=['x','--servidor','localhost']; sys.exit(cc.main())"
+            "sys.argv=['x','--servidor','localhost']+sys.argv[4:]; sys.exit(cc.main())"
         )
         maestro, esclavo = pty.openpty()
         entorno = {**os.environ, "SSL_CERT_FILE": self.cert, "HOME": casa, "TMPDIR": casa,
                    "http_proxy": "http://127.0.0.1:1", "PYTHONIOENCODING": "utf-8"}
         proceso = subprocess.Popen(
-            [sys.executable, "-c", lanzador, str(CARPETA), cc.OLLAMA, str(self.imap.puerto)],
+            [sys.executable, "-c", lanzador, str(CARPETA), cc.OLLAMA, str(self.imap.puerto), *opciones],
             stdin=esclavo, stdout=esclavo, stderr=esclavo, cwd=casa, env=entorno,
             start_new_session=True,
         )
         os.close(esclavo)
         salida = ""
-        pasos = [("Tu correo: ", "u@example.com\n"), ("guarda): ", clave + "\n"), ("borrar: ", "s\n")]
+        pasos = [*previos, ("Tu correo: ", "u@example.com\n"), ("guarda): ", clave + "\n"), ("borrar: ", "s\n")]
         limite = time.monotonic() + 30
         try:
             while time.monotonic() < limite:
@@ -240,6 +301,28 @@ class Pruebas(unittest.TestCase):
         self.assertTrue(all("BODY.PEEK[]" in o for o in lecturas))
         self.assertEqual(OllamaFalso.peticiones[-1],
                          ("/api/generate", {"model": cc.MODELO, "keep_alive": 0}))
+
+    @unittest.skipIf(os.name == "nt", "necesita un pseudoterminal")
+    def test_sesion_omniroute(self):
+        opciones = ("--omniroute", "--url-omniroute", cc.OLLAMA, "--modelo", "prov/modelo")
+        previos = (("aceptar: ", "si\n"), ("no usas): ", "clave-omni\n"))
+        with tempfile.TemporaryDirectory() as casa:
+            codigo, salida = self.ejecutar("buena-clave", casa, opciones, previos)
+            self.assertEqual(os.listdir(casa), [])
+        self.assertEqual(codigo, 0, salida)
+        self.assertIn("se envían a 'prov'", salida)
+        self.assertIn("=== IMPORTANTE (2) ===", salida)
+        self.assertNotIn("clave-omni", salida)
+        rutas = [ruta for ruta, _ in OllamaFalso.peticiones]
+        self.assertEqual(rutas, ["/v1/chat/completions"] * 3)
+        self.assertNotIn("SECRETO", json.dumps(OllamaFalso.peticiones[0][1]))
+
+    @unittest.skipIf(os.name == "nt", "necesita un pseudoterminal")
+    def test_omniroute_sin_aceptar_no_envia_nada(self):
+        opciones = ("--omniroute", "--url-omniroute", cc.OLLAMA, "--modelo", "prov/modelo")
+        with tempfile.TemporaryDirectory() as casa:
+            codigo, salida = self.ejecutar("buena-clave", casa, opciones, (("aceptar: ", "no\n"),))
+        self.assertEqual((codigo, OllamaFalso.peticiones, self.imap.ordenes), (0, [], []), salida)
 
     @unittest.skipIf(os.name == "nt", "necesita un pseudoterminal")
     def test_contrasena_incorrecta(self):
