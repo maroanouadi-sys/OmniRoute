@@ -52,9 +52,9 @@ class OllamaFalso(http.server.BaseHTTPRequestHandler):
             return self._json({"done": True})
         oferta = "OFERTA" in cuerpo["messages"][1]["content"]
         contenido = self.contenido or json.dumps(
-            {"clase": "no_importante", "categoria": "publicidad"}
+            {"categoria": "publicidad"}
             if oferta
-            else {"clase": "importante", "categoria": "banco_o_factura"}
+            else {"categoria": "banco_o_factura"}
         )
         self._json({"message": {"content": contenido}})
 
@@ -158,13 +158,12 @@ class Pruebas(unittest.TestCase):
 
     def test_respuesta_fuera_de_la_lista_es_revisar(self):
         correo = {"de": "a", "asunto": "b", "texto": "c"}
-        for contenido in ("hola", "[]", '{"clase":"borrar","categoria":"otro"}',
-                          '{"clase":"importante","categoria":"\\u001b[2J"}',
-                          '{"clase":"importante","categoria":["otro"]}'):
+        for contenido in ("hola", "[]", '{"categoria":"borrar"}',
+                          '{"categoria":"\\u001b[2J"}', '{"categoria":["otro"]}'):
             OllamaFalso.contenido = contenido
             with self.subTest(contenido):
                 self.assertEqual(cc.clasificar(correo, cc.MODELO), ("revisar", "otro"))
-        OllamaFalso.contenido = '{"clase":"importante","categoria":"sospechoso"}'
+        OllamaFalso.contenido = '{"categoria":"sospechoso"}'
         self.assertEqual(cc.clasificar(correo, cc.MODELO), ("revisar", "sospechoso"))
 
     def test_lectura_de_mensajes(self):

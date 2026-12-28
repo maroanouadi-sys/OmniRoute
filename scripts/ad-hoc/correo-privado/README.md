@@ -41,6 +41,8 @@ No queda ningún proceso de este programa en marcha.
   el sistema operativo no copie memoria al disco (swap o hibernación): usa cifrado de disco.
 - No actives `OLLAMA_DEBUG`: podría hacer que Ollama registre contenido.
 - La IA se equivoca. Echa un vistazo también a NO IMPORTANTE.
+- **No detecta todas las estafas**: en las pruebas marcó una como IMPORTANTE. Si un correo pide claves
+  o pagos, entra en la web oficial por tu cuenta, no por sus enlaces.
 
 Compatible con Gmail, Yahoo, iCloud y otros servidores IMAP con contraseña. Outlook y Hotmail
 no, porque ya no aceptan ese tipo de acceso.
