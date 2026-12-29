@@ -6,6 +6,7 @@ Ninguna orden que use un agente imprime métricas: quedan en resultados/ y exame
 enseñan cifras o datos originales, `expediente` y `recuperar`, son para la persona.
 """
 
+import collections
 import csv
 import hashlib
 import hmac
@@ -246,6 +247,11 @@ def a_csv(velas):
     return "time,open,high,low,close,volume\n" + "".join(",".join(map(str, v)) + "\n" for v in velas)
 
 
+def fin_de_semana(t):
+    """De viernes 22:00 a domingo 21:00 UTC: divisas y metales están cerrados en cualquier horario, verano o invierno."""
+    return t.weekday() == 5 or (t.weekday() == 4 and t.hour >= 22) or (t.weekday() == 6 and t.hour < 21)
+
+
 def bloquear(mercado):
     crudo = RAIZ / f"datos/crudos/{mercado}.csv"
     if (RAIZ / f"datos/bloqueados/{mercado}.bin").exists():
@@ -276,6 +282,8 @@ def bloquear(mercado):
             "inicio": visibles[0][0],
             "fin_visible": visibles[-1][0],
             "velas_visibles": corte,
+            "velas_visibles_por_anio": dict(collections.Counter(v[0][:4] for v in visibles)),
+            "velas_visibles_en_fin_de_semana": sum(map(fin_de_semana, momentos)),
             "velas_bloqueadas": len(velas) - corte,
             **aparte,
             "mayor_hueco_visible": {

@@ -291,6 +291,8 @@ class Motor(Base):
         self.assertEqual(self.lab("bloquear", MERCADO)[0], 0)
         ficha = self.json(f"datos/fichas/{MERCADO}.json")
         self.assertEqual((ficha["velas_visibles"], ficha["velas_bloqueadas"]), (2100, 900))
+        self.assertEqual(ficha["velas_visibles_por_anio"], {"2010": 365, "2011": 365, "2012": 366, "2013": 365, "2014": 365, "2015": 274})
+        self.assertEqual(ficha["velas_visibles_en_fin_de_semana"], 600)  # la serie de prueba no descansa: 2 de cada 7
         ultimo = texto.strip().split("\n")[-1].split("\t")[4]
         for p in self.dir.rglob("*"):
             if p.is_file():

@@ -11,7 +11,7 @@ Revisas un trabajo por encargo. Te dan un ID (o un mercado) y una fase.
 
 | Fase | Archivos | Qué buscar |
 | --- | --- | --- |
-| datos | `datos/fichas/MERCADO.json` | huecos de semanas, más de un 1% de filas descartadas, menos de tres años de historia. Los fines de semana y festivos son normales |
+| datos | `datos/fichas/MERCADO.json` | huecos de semanas, más de un 1% de filas descartadas, menos de tres años de historia, velas en fin de semana, años con muchas más velas que otros. Los huecos de fin de semana y festivos son normales |
 | costes | `costes/MERCADO.json` | costes optimistas, números sin fuente |
 | idea | `ideas/ID.md` | que haya un motivo económico; que no cite lo que hizo el mercado |
 | receta | `recetas/ID.json` y la idea | dos lecturas posibles, parámetros sin origen, fuentes que no apoyan lo que dicen |
