@@ -16,4 +16,6 @@ El archivo lleva:
 - **Por qué debería existir**: quién pierde ese dinero y por qué lo seguirá perdiendo. Sin esto no hay idea.
 - **Qué se observaría** si fuese cierta y **qué la desmentiría**.
 
+El encargo te dice cuántas operaciones hacen falta como mínimo. Piensa en algo que ocurra con esa frecuencia: con pocas operaciones no se distingue una buena idea de la suerte.
+
 No escribas valores de parámetros ni rentabilidades esperadas. No te apoyes en lo que recuerdes de la historia de ese mercado («el oro subió en 2024»): eso también es ver el resultado.

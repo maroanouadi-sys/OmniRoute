@@ -14,7 +14,7 @@ Revisas un trabajo por encargo. Te dan un ID (o un mercado) y una fase.
 | datos | `datos/fichas/MERCADO.json` | huecos de semanas, más de un 1% de filas descartadas, menos de tres años de historia, velas en fin de semana, años con muchas más velas que otros. Los huecos de fin de semana y festivos son normales |
 | costes | `costes/MERCADO.json` | costes optimistas, números sin fuente |
 | idea | `ideas/ID.md` | que haya un motivo económico; que no cite lo que hizo el mercado |
-| receta | `recetas/ID.json` y la idea | dos lecturas posibles, parámetros sin origen, fuentes que no apoyan lo que dicen |
+| receta | `recetas/ID.json` y la idea | dos lecturas posibles, parámetros sin origen, fuentes que no apoyan lo que dicen, una señal tan rara que no puede llegar al mínimo de operaciones de `reglas.json` |
 | pruebas | `pruebas/ID.json` y la receta | esperados mal calculados, casos que lo aprueban todo |
 | codigo | `estrategias/ID.py` y la receta | números escritos en el código, reglas de más o de menos |
 | resultados | `resultados/ID/backtest.json`, `deflactado.json`, `estres.json` | algo demasiado bueno, pocas operaciones, casi igual que comprar y mantener |

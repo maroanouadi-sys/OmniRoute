@@ -416,8 +416,12 @@ class Motor(Base):
         self.assertLess(cinco["probabilidad_de_que_sea_real"], uno["probabilidad_de_que_sea_real"])
 
     def test_reglas_json_tiene_todos_los_listones(self):
+        suyas = json.loads((ORIGEN / "reglas.json").read_text("utf-8"))
+        for cesta, mercados in suyas.pop("cestas", {}).items():
+            self.assertGreater(len(set(mercados)), 1, cesta)
+            self.assertEqual({m.rsplit("_", 1)[1] for m in mercados}, {cesta.rsplit("_", 1)[1]})  # mismo marco temporal
         forma = lambda r: {k: set(v) if isinstance(v, dict) else None for k, v in r.items()}
-        self.assertEqual(forma(json.loads((ORIGEN / "reglas.json").read_text("utf-8"))), forma(REGLAS))
+        self.assertEqual(forma(suyas), forma(REGLAS))
 
     def con_listones(self, fase, **valores):
         self.escribir("reglas.json", {**REGLAS, fase: {**REGLAS[fase], **valores}})
@@ -510,6 +514,102 @@ class Motor(Base):
         self.preparar(codigo=CODIGO.replace("else -1", "else 1"))
         self.assertEqual(self.lab("pruebas", "S-001")[0], 1)
         self.assertIn("no están en verde", self.lab("backtest", "S-001")[1])
+
+
+class Cesta(Base):
+    """Una receta en varios mercados a la vez, con los mismos ajustes."""
+
+    DOS = ("FALSO_D1", "FALSO2_D1")
+
+    def setUp(self):
+        super().setUp()
+        self.escribir("reglas.json", {**REGLAS, "cestas": {"CESTA_D1": list(self.DOS)}})
+
+    def montar(self, sid="S-001", semillas=(1, 2), inercia=(True, True)):
+        for m, semilla, i in zip(self.DOS, semillas, inercia):
+            self.escribir(f"datos/crudos/{m}.csv", mercado_csv(semilla=semilla, inercia=i))
+            self.assertEqual(self.lab("bloquear", m)[0], 0)
+            self.escribir(f"costes/{m}.json", {**COSTES, "mercado": m})
+            self.aprobar(m, "datos", "costes")
+        self.escribir(f"ideas/{sid}.md", "# Inercia\nLa gente reacciona tarde.")
+        self.escribir(f"recetas/{sid}.json", receta(sid, mercado="CESTA_D1"))
+        self.escribir(f"pruebas/{sid}.json", PRUEBAS)
+        self.escribir(f"estrategias/{sid}.py", CODIGO)
+        self.aprobar(sid, "idea", "receta", "pruebas", "codigo")
+
+    def test_circuito_completo(self):
+        self.montar()
+        self.puede("analista-costes", "Write", file_path="costes/FALSO2_D1.json", content="{}")
+        for orden in ("backtest", "deflactar", "estres"):
+            self.assertIn(": PASA", self.lab(orden, "S-001")[1])
+        r = self.json("resultados/S-001/backtest.json")
+        self.assertEqual(sorted(r["por_mercado"]), sorted(self.DOS))
+        self.assertEqual(r["metricas"]["operaciones"], sum(m["operaciones"] for m in r["por_mercado"].values()))
+        self.assertIn("sin su mejor mercado", self.json("resultados/S-001/estres.json")["golpes"])
+        self.no_puede("analista-costes", "Write", file_path="costes/FALSO2_D1.json", content="{}")
+        self.assertIn("ya hay backtests", self.lab("desechar", "FALSO2_D1")[1])
+        self.aprobar("S-001", "resultados")
+        self.assertIn(": PASA", self.lab("examen", "S-001")[1])
+        examen = self.json("examenes/S-001.json")
+        self.assertGreater(examen["metricas"]["desde"], r["metricas"]["hasta"])
+        self.assertEqual(examen["metricas"]["velas"], 899)
+        hoja = self.lab("expediente", "S-001")[1]
+        self.assertIn("| FALSO2_D1 |", hoja)
+        self.assertIn("CESTA_D1 (FALSO_D1, FALSO2_D1)", self.lab("estado")[1])
+
+    def test_gasta_los_examenes_de_cada_activo(self):
+        self.montar()
+        for orden in ("backtest", "deflactar", "estres"):
+            self.lab(orden, "S-001")
+        self.aprobar("S-001", "resultados")
+        with (self.dir / "registro/intentos.jsonl").open("a") as f:
+            for i, mercado in enumerate(("FALSO2_H1", "CESTA_D1")):
+                f.write(json.dumps({"cuando": "2026-01-01", "tipo": "examen", "id": f"S-09{i}", "mercado": mercado}) + "\n")
+        self.assertIn("los datos bloqueados de FALSO2 ya se usaron 2 veces", self.lab("examen", "S-001")[1])
+
+    def test_exige_la_revision_de_todos_sus_mercados(self):
+        self.montar()
+        self.escribir("costes/FALSO2_D1.json", {**COSTES, "swap_anual_pct": 0.5})
+        self.assertIn("«costes» de FALSO2_D1 (está: caducada)", self.lab("backtest", "S-001")[1])
+
+    def test_no_basta_con_un_solo_mercado_bueno(self):
+        self.montar(inercia=(True, False))
+        self.lab("backtest", "S-001")
+        self.assertIn("NO PASA", self.lab("estres", "S-001")[1])
+        golpes = self.json("resultados/S-001/estres.json")["golpes"]
+        self.assertLess(golpes["sin su mejor mercado"]["retorno_total_pct"], 0)
+
+    def test_sus_mercados_comparten_la_fecha_de_corte(self):
+        self.escribir("datos/crudos/FALSO_D1.csv", mercado_csv())
+        self.escribir("datos/crudos/FALSO2_D1.csv", "\n".join(mercado_csv(semilla=2).split("\n")[:1] + mercado_csv(semilla=2).split("\n")[500:]))
+        for m in self.DOS:
+            self.assertEqual(self.lab("bloquear", m)[0], 0)
+        uno, otro = (self.json(f"datos/fichas/{m}.json") for m in self.DOS)
+        self.assertEqual(uno["fin_visible"], otro["fin_visible"])
+
+    def test_cuentas_de_la_cartera(self):
+        sys.path.insert(0, str(self.dir))
+        self.addCleanup(sys.path.remove, str(self.dir))
+        sys.modules.pop("lab", None)
+        import lab
+
+        gratis = {"spread_pct": 0, "comision_pct": 0, "deslizamiento_pct": 0, "swap_anual_pct": 0}
+        v = lambda dias, precios: [[f"2020-01-0{d}T00:00:00", p, p, p, p, 1.0] for d, p in zip(dias, precios)]
+        sube = (v([1, 2, 3, 6], [100, 100, 110, 110]), [1, 0, 0, 0], gratis, 0)
+        baja = (v([1, 3, 6], [100, 100, 90]), [1, 0, 0], gratis, 0)  # le falta el día 2
+        m = lab.evaluar_cesta([sube, baja])
+        self.assertAlmostEqual(m["retorno_total_pct"], 0.0)  # +10% y -10%, la mitad del capital en cada uno
+        self.assertEqual((m["operaciones"], m["velas"], m["desde"][:10], m["hasta"][:10]), (2, 3, "2020-01-01", "2020-01-06"))
+        self.assertEqual(lab.evaluar_cesta([sube]), lab.evaluar(*sube[:3]))
+
+    def test_las_ideas_saben_cuantas_operaciones_hacen_falta(self):
+        self.montar()
+        for quien, texto in (("investigador", "Escribe la idea S-002 para CESTA_D1"), ("redactor-recetas", "Receta de S-001")):
+            r = self.usa("coordinador", "Agent", subagent_type=quien, prompt=texto)
+            prompt = r["updatedInput"]["prompt"]
+            self.assertIn("100 operaciones", prompt)
+            self.assertIn("CESTA_D1", prompt)
+            self.assertIn("FALSO_D1, FALSO2_D1", prompt)
 
 
 class GitHub(Base):

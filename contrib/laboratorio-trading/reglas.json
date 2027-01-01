@@ -4,5 +4,6 @@
   "deflactado": { "probabilidad_min": 0.99 },
   "estres": { "variantes_rentables_min_pct": 85 },
   "examen": { "operaciones_min": 30, "sharpe_min": 0.8, "sharpe_min_vs_backtest_pct": 60, "caida_max_pct": 15 },
-  "examenes_max_por_mercado": 3
+  "examenes_max_por_mercado": 3,
+  "cestas": { "CESTA_D1": ["EURUSD_D1", "GBPUSD_D1", "USDJPY_D1", "EURGBP_D1", "XAUUSD_D1"] }
 }

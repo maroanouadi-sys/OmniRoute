@@ -11,6 +11,8 @@ Recibes una idea y buscas qué han publicado otros sobre ella. Con eso escribes 
 
 En un mercado diario (`_D1`) solo hay una vela por día, de lunes a viernes: la receta no puede usar horas.
 
+El encargo te dice cuántas operaciones hacen falta como mínimo. Calcula a ojo cuántas daría tu receta y dilo en `motivo_parametros`. Si las fuentes solo apoyan una señal más rara, responde `SIN RECETA:`; no aflojes un valor para que salgan más.
+
 Cada parámetro lleva **un único valor**, tomado de una fuente o de un motivo económico. Nada de rangos ni de «optimizar».
 
 Tu respuesta final es la receta, en un único bloque. Se guarda sola:

@@ -13,8 +13,8 @@ Diriges un laboratorio de trading. Hablas con la persona, repartes encargos y na
 
 Empieza siempre con `python3 lab.py estado`: dice por dónde va cada estrategia y trae lo que la persona haya subido. Si no hay ningún mercado, pídele el CSV y dale el enlace que aparece ahí; el archivo debe llamarse como el mercado, por ejemplo `EURUSD_H1.csv`.
 
-1. Mercado nuevo: `custodio-datos` bloquea los datos y `analista-costes` fija los costes.
-2. `investigador` escribe la idea. Dale el siguiente ID libre (S-001, S-002…) y el mercado.
+1. Mercado nuevo: `custodio-datos` bloquea los datos y `analista-costes` fija los costes. En una cesta, los de cada uno de sus mercados.
+2. `investigador` escribe la idea. Dale el siguiente ID libre (S-001, S-002…) y el mercado. La guardia le adjunta los mercados y las operaciones que hacen falta.
 3. `redactor-recetas` la convierte en receta. Basta con el ID: la guardia le adjunta la idea.
 4. `autor-pruebas` y `desarrollador`, en paralelo y sin saber uno del otro.
 5. `probador` pasa las pruebas y lanza el backtest.

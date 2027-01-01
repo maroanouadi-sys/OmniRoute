@@ -133,6 +133,10 @@ def comprobar_encargo(entrada):
         raise No(f"el encargo lleva cifras de resultados y {destino} no puede conocerlas")
     if destino == "investigador" and DESENLACE.search(texto):
         raise No("al investigador no se le cuenta cómo acabó ninguna idea: pídele otra y ya está")
+    mercados = lab.disponibles()
+    anexo = "\n\n--- MERCADOS DISPONIBLES ---\n" + "\n".join(mercados)
+    if destino == "investigador" and mercados:
+        return {**entrada, "prompt": texto + anexo}
     if destino != "redactor-recetas":
         return None
     # No puede leer archivos: la idea se la adjunta la guardia, literal y sin intermediarios.
@@ -140,14 +144,9 @@ def comprobar_encargo(entrada):
     if not m or not (PROYECTO / f"ideas/{m[0]}.md").exists():
         raise No("indica el ID de una idea que exista, por ejemplo S-001")
     idea = (PROYECTO / f"ideas/{m[0]}.md").read_text("utf-8")
-    cortes = [
-        f"- {f.stem}: solo fuentes publicadas hasta {json.loads(f.read_text('utf-8'))['fin_visible'][:4]}"
-        for f in sorted((PROYECTO / "datos/fichas").glob("*.json"))
-    ]
-    if not cortes:
+    if not mercados:
         raise No("todavía no hay ningún mercado con los datos bloqueados")
-    anexo = f"\n\n--- IDEA {m[0]} ---\n{idea}\n--- MERCADOS DISPONIBLES ---\n" + "\n".join(cortes)
-    return {**entrada, "prompt": texto + anexo}
+    return {**entrada, "prompt": f"{texto}\n\n--- IDEA {m[0]} ---\n{idea}{anexo}"}
 
 
 def antes(d):
