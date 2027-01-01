@@ -15,6 +15,6 @@ Cada caso es una serie corta de velas inventadas y la posición esperada en algu
 - la entrada, y una vela en la que falta poco para entrar;
 - la salida, stop incluido;
 - el lado corto, si la receta lo tiene;
-- si la receta depende de la hora o del día, velas con su hora (UTC, de apertura) y casos en horario de verano y de invierno.
+- si la receta depende de la hora o del día, velas con su hora (UTC, de apertura) y casos en horario de verano y de invierno. En un mercado diario (`_D1`) basta la fecha; sin ella, las velas van de lunes a viernes desde el miércoles 1 de enero de 2020.
 
 Si la receta admite dos lecturas, no elijas: dilo, y que vuelva al redactor.

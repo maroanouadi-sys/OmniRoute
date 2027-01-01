@@ -22,7 +22,7 @@ Un equipo de agentes de Claude Code que busca estrategias de trading. Cada uno t
 
 No dependen de que el agente obedezca. `.claude/hooks/guardia.py` revisa cada acción y niega todo lo que no esté permitido; si se avería, bloquea.
 
-- **El 30% final está cifrado**, con una llave que ningún agente puede leer. Cada estrategia tiene un solo examen, y cada mercado tres. El revisor lee las cifras del examen después, pero no los datos.
+- **El 30% final está cifrado**, con una llave que ningún agente puede leer. Cada estrategia tiene un solo examen, y cada activo tres, sumando todos sus marcos temporales (`EURUSD_H1` y `EURUSD_D1` comparten los mismos tres). El revisor lee las cifras del examen después, pero no los datos.
 - **El código recibe las velas de una en una.** No puede mirar al futuro, abrir archivos ni usar la red.
 - **Los parámetros vienen de la receta**, con un valor fijo. No existe ninguna orden para optimizar.
 - **Con el primer resultado, la estrategia queda congelada.** Cualquier cambio es otro ID y cuenta como otro intento.

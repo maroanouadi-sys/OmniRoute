@@ -446,6 +446,40 @@ class Motor(Base):
         self.assertIn(": PASA", self.lab("examen", "S-002")[1])
         self.assertIn("hacen falta datos nuevos", self.lab("examen", "S-003")[1])
 
+    def test_otro_marco_temporal_no_ensena_lo_bloqueado(self):
+        self.escribir(f"datos/crudos/{MERCADO}.csv", mercado_csv())
+        self.assertEqual(self.lab("bloquear", MERCADO)[0], 0)
+        limite = self.json(f"datos/fichas/{MERCADO}.json")["fin_visible"]
+        filas = mercado_csv().split("\n")
+        # Empieza cinco años después: su 70% caería dentro de lo que FALSO_D1 tiene bloqueado.
+        self.escribir("datos/crudos/FALSO_W1.csv", "\n".join([filas[0], *filas[1000:]]))
+        self.assertEqual(self.lab("bloquear", "FALSO_W1")[0], 0)
+        ficha = self.json("datos/fichas/FALSO_W1.json")
+        self.assertLess(ficha["fin_visible"], limite)
+        self.assertEqual(ficha["mismo_corte_que"], [MERCADO])
+        self.assertEqual(ficha["velas_visibles"] + ficha["velas_bloqueadas"], 2001)
+        self.escribir("datos/crudos/FALSO_H4.csv", "\n".join(filas[:2300]))
+        self.assertIn("no queda bastante historia", self.lab("bloquear", "FALSO_H4")[1])
+        self.assertFalse((self.dir / "datos/visibles/FALSO_H4.csv").exists())
+        self.escribir("datos/crudos/FALSO2_D1.csv", mercado_csv(1500))  # otro activo: su propio corte
+        self.assertEqual(self.lab("bloquear", "FALSO2_D1")[0], 0)
+        self.assertEqual(self.json("datos/fichas/FALSO2_D1.json")["velas_visibles"], 1050)
+
+    def test_otro_marco_temporal_no_estrena_examenes(self):
+        self.hasta_examen()
+        with (self.dir / "registro/intentos.jsonl").open("a") as f:
+            for i, mercado in enumerate(("FALSO2_D1", "FALSO_H1", "FALSO_H4")):
+                f.write(json.dumps({"cuando": "2026-01-01", "tipo": "examen", "id": f"S-09{i}", "mercado": mercado}) + "\n")
+        self.assertIn("ya se usaron 2 veces", self.lab("examen", "S-001")[1])
+
+    def test_las_velas_de_prueba_diarias_saltan_el_fin_de_semana(self):
+        self.preparar(codigo="def decidir(h, p, m):\n    return 1 if h.tiempo[-1] == '2020-01-06T00:00:00' else 0\n")
+        caso = {"nombre": "solo el lunes", "velas": [10] * 5, "esperado": {"0": 0, "2": 0, "3": 1, "4": 0}}
+        self.escribir("pruebas/S-001.json", {"casos": [caso] * 3})
+        codigo, salida = self.lab("pruebas", "S-001")
+        self.assertEqual(codigo, 0, salida)
+
+    @mock.patch(f"{__name__}.MERCADO", "FALSO_H1")
     def test_las_pruebas_pueden_fijar_la_hora_de_cada_vela(self):
         self.preparar()
         self.escribir("estrategias/S-001.py", "def decidir(h, p, m):\n    return 1 if h.tiempo[-1][8:13] == '09T15' else 0\n")
@@ -463,6 +497,7 @@ class Motor(Base):
             self.assertIn("solo el día 9 a las 15: vela", salida)
             self.assertNotIn("Traceback", salida)
 
+    @mock.patch(f"{__name__}.MERCADO", "FALSO_H1")
     def test_la_plantilla_de_pruebas_vale_para_la_plantilla_de_estrategia(self):
         self.preparar()
         self.escribir("recetas/S-001.json", receta("S-001", parametros={"rapida": 20, "lenta": 200}))

@@ -9,6 +9,8 @@ Recibes una idea y buscas qué han publicado otros sobre ella. Con eso escribes 
 
 **Tu prohibición: no ves nunca el último 30% de los datos.** Tampoco tienes archivos: solo búsqueda web. Un trabajo publicado después de la fecha de corte ya sabe lo que pasó en ese 30%, así que solo valen fuentes hasta el año que te indican para cada mercado.
 
+En un mercado diario (`_D1`) solo hay una vela por día, de lunes a viernes: la receta no puede usar horas.
+
 Cada parámetro lleva **un único valor**, tomado de una fuente o de un motivo económico. Nada de rangos ni de «optimizar».
 
 Tu respuesta final es la receta, en un único bloque. Se guarda sola:

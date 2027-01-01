@@ -109,6 +109,20 @@ def mercado_usado(mercado):
     return any(r["mercado"] == mercado for r in registro("backtest"))
 
 
+def activo(mercado):
+    """EURUSD_H1 y EURUSD_D1 son los mismos precios: comparten fecha de corte y exámenes."""
+    return mercado.rsplit("_", 1)[0]
+
+
+def siguiente(t, mercado):
+    """Apertura de la vela siguiente. Las diarias van de lunes a viernes."""
+    marco = re.search(r"_([MHD])(\d+)$", mercado)
+    t += timedelta(**{{"M": "minutes", "H": "hours", "D": "days"}[marco[1]]: int(marco[2])}) if marco else timedelta(hours=1)
+    while marco and marco[1] == "D" and t.weekday() > 4:
+        t += timedelta(days=1)
+    return t
+
+
 def revisada(fase, clave):
     ruta = RAIZ / f"informes/revisor/{clave}-{fase}.json"
     if not ruta.exists():
@@ -263,7 +277,15 @@ def bloquear(mercado):
     velas, aparte = leer_velas(original.decode(codificacion))
     if len(velas) < 1000:
         raise Alto(f"solo hay {len(velas)} velas válidas; hacen falta 1000")
-    corte = len(velas) * (100 - leer("reglas.json")["porcentaje_bloqueado"]) // 100
+    bloqueado = leer("reglas.json")["porcentaje_bloqueado"]
+    corte = len(velas) * (100 - bloqueado) // 100
+    hermanos = [f for f in map(leer, sorted((RAIZ / "datos/fichas").glob("*.json"))) if activo(f["mercado"]) == activo(mercado)]
+    if hermanos:
+        # Solo entran las velas que ya habían terminado cuando empieza lo bloqueado del otro marco temporal.
+        limite = min(f["fin_visible"] for f in hermanos)
+        corte = sum(v[0] <= limite for v in velas[1:])
+        if corte < 700 or len(velas) - corte < len(velas) * (bloqueado - 5) // 100:
+            raise Alto(f"con el corte de {activo(mercado)} ({limite[:10]}) no queda bastante historia a un lado o al otro")
     carpeta = RAIZ / "datos/bloqueados"
     carpeta.mkdir(parents=True, exist_ok=True)
     for nombre, contenido in (("original", original), ("bin", a_csv(velas[corte:]).encode())):
@@ -285,6 +307,7 @@ def bloquear(mercado):
             "velas_visibles_por_anio": dict(collections.Counter(v[0][:4] for v in visibles)),
             "velas_visibles_en_fin_de_semana": sum(map(fin_de_semana, momentos)),
             "velas_bloqueadas": len(velas) - corte,
+            **({"mismo_corte_que": [f["mercado"] for f in hermanos]} if hermanos else {}),
             **aparte,
             "mayor_hueco_visible": {
                 "ultima_vela_antes": visibles[hueco - 1][0],
@@ -293,7 +316,8 @@ def bloquear(mercado):
             },
             "como_se_hizo": "Se leen todas las filas. Se apartan las ilegibles o con precios imposibles (descartadas), "
             "las de hora repetida y las planas (sin volumen ni movimiento, mercado cerrado). Las demás se ordenan por "
-            "hora y se cortan por número de velas; las reglas son iguales para la parte visible y la bloqueada.",
+            "hora y se cortan por número de velas o, si el activo ya tiene otro marco temporal, en su misma fecha; las "
+            "reglas son iguales para la parte visible y la bloqueada.",
         },
     )
     crudo.unlink()  # sigue entero, cifrado, en datos/bloqueados/: `lab.py recuperar`
@@ -432,17 +456,16 @@ def veredicto(pasa, sid, ruta):
 def validar(sid):
     """Carga el código y lo pasa por 600 velas inventadas. No dice nada sobre si gana dinero."""
     receta, codigo = cargar(sid)
-    velas, precio = [], 100.0
+    velas, precio, hora = [], 100.0, datetime(2020, 1, 1)
     for i in range(600):
         cierre = precio * (1 + 0.01 * math.sin(i * 0.7) * math.cos(i * 0.13))
-        t = (datetime(2020, 1, 1) + timedelta(hours=i)).isoformat()
-        velas.append([t, precio, max(precio, cierre) * 1.001, min(precio, cierre) * 0.999, cierre, 1.0])
-        precio = cierre
+        velas.append([hora.isoformat(), precio, max(precio, cierre) * 1.001, min(precio, cierre) * 0.999, cierre, 1.0])
+        precio, hora = cierre, siguiente(hora, receta["mercado"])
     posiciones(codigo, receta["parametros"], velas, plazo=60)
     print(f"{sid}: el código carga y responde a todas las velas")
 
 
-def velas_de_prueba(caso):
+def velas_de_prueba(caso, mercado):
     """Cada vela es un precio o [apertura, máximo, mínimo, cierre], con su hora UTC de apertura delante si hace falta."""
     velas, hora = [], datetime(2020, 1, 1)
     for i, v in enumerate(caso["velas"]):
@@ -459,7 +482,7 @@ def velas_de_prueba(caso):
             velas.append([hora.isoformat(), *map(float, v if len(v) == 4 else v * 4), 1.0])
         except (ValueError, TypeError, IndexError) as e:
             raise Alto(f"{caso['nombre']}: vela {i}: {e}") from None
-        hora += timedelta(hours=1)
+        hora = siguiente(hora, mercado)
     return velas
 
 
@@ -470,7 +493,7 @@ def fallos_de_pruebas(sid):
         raise Alto("hacen falta al menos 3 casos de prueba")
     fallos = []
     for caso in casos:
-        velas = velas_de_prueba(caso)
+        velas = velas_de_prueba(caso, receta["mercado"])
         try:
             salida = posiciones(codigo, {**receta["parametros"], **caso.get("parametros", {})}, velas, plazo=60)
         except Alto as e:
@@ -592,9 +615,9 @@ def examen(sid):
     if not all(r["pasa"] for r in previos):
         raise Alto(f"{sid} no ha superado backtest, deflactado y estrés: no merece abrir el candado")
     exigir_revision(sid, mercado, "datos", "costes", "idea", "receta", "pruebas", "codigo", "resultados")
-    abiertos = sum(r["mercado"] == mercado for r in registro("examen"))
+    abiertos = sum(activo(r["mercado"]) == activo(mercado) for r in registro("examen"))
     if abiertos >= reglas["examenes_max_por_mercado"]:
-        raise Alto(f"los datos bloqueados de {mercado} ya se usaron {abiertos} veces: hacen falta datos nuevos")
+        raise Alto(f"los datos bloqueados de {activo(mercado)} ya se usaron {abiertos} veces: hacen falta datos nuevos")
     anotar("examen", id=sid, mercado=mercado)  # se anota antes: si algo falla, el examen cuenta igual
     antes = visibles(mercado)
     ocultas = leer_velas(descifrar((RAIZ / f"datos/bloqueados/{mercado}.bin").read_bytes()).decode())[0]
